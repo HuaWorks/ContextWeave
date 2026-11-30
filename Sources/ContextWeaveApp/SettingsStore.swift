@@ -13,13 +13,16 @@ final class SettingsStore: ObservableObject {
 
     init(fileURL: URL = SettingsFile.defaultURL()) {
         self.fileURL = fileURL
+        var readError: Error?
         do {
             settings = try SettingsFile.read(from: fileURL)
         } catch {
             settings = AppSettings()
-            if FileManager.default.fileExists(atPath: fileURL.path) {
-                self.error = String(localized: "settings.error.read", bundle: .appResources) + " " + error.localizedDescription
-            }
+            if FileManager.default.fileExists(atPath: fileURL.path) { readError = error }
+        }
+        AppLanguage.apply(settings.language)
+        if let readError {
+            self.error = AppLanguage.text("settings.error.read") + " " + readError.localizedDescription
         }
     }
 
@@ -27,7 +30,9 @@ final class SettingsStore: ObservableObject {
         var copy = settings
         change(&copy)
         guard copy != settings else { return }
+        let languageChanged = copy.language != settings.language
         settings = copy
+        if languageChanged { AppLanguage.apply(copy.language) }
         writeRevision += 1
         let revision = writeRevision
         let url = fileURL
@@ -38,7 +43,7 @@ final class SettingsStore: ObservableObject {
             catch { failure = error.localizedDescription }
             Task { @MainActor [weak self] in
                 guard let self, self.writeRevision == revision else { return }
-                self.error = failure.map { String(localized: "settings.error.write", bundle: .appResources) + " " + $0 }
+                self.error = failure.map { AppLanguage.text("settings.error.write") + " " + $0 }
             }
         }
     }

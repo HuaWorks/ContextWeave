@@ -47,6 +47,7 @@ final class HandoffModel: ObservableObject {
     private var appliedMemoryThreshold: Int
     private var appliedWatchAutomatically = true
     private var appliedScanIntervalSeconds = AppSettings.defaultScanIntervalSeconds
+    private var appliedDisabledAgents: Set<String> = []
     private var subscription: AnyCancellable?
     private var observedRuns: [SessionID: SessionRunState] = [:]
     private var serviceGeneration = 0
@@ -59,6 +60,7 @@ final class HandoffModel: ObservableObject {
         configuration = settings.settings.captureConfiguration()
         appliedWatchAutomatically = settings.settings.watchAutomatically
         appliedScanIntervalSeconds = settings.settings.scanIntervalSeconds
+        appliedDisabledAgents = settings.settings.disabledAgents
         configureService(configuration)
         RunNotifier.shared.onOpen = { [weak self] agent, externalID in
             Task { @MainActor in self?.focus(agent: agent, externalID: externalID) }
@@ -73,6 +75,11 @@ final class HandoffModel: ObservableObject {
     func focus(agent: String, externalID: String) {
         guard let id = try? SessionID(agent: agent, externalID: externalID) else { return }
         sessionFocus = SessionFocus(id: id, token: UUID())
+    }
+
+    func capturedUsage() async -> [AgentUsageRecord] {
+        guard let service else { return [] }
+        return (try? await service.usageByAgent()) ?? []
     }
 
     /// Starts capture once and refreshes; safe to call again when a window reappears.
@@ -100,11 +107,16 @@ final class HandoffModel: ObservableObject {
         }
         let cadenceChanged = appliedWatchAutomatically != newSettings.watchAutomatically
             || appliedScanIntervalSeconds != newSettings.scanIntervalSeconds
+        let agentsChanged = appliedDisabledAgents != newSettings.disabledAgents
         appliedWatchAutomatically = newSettings.watchAutomatically
         appliedScanIntervalSeconds = newSettings.scanIntervalSeconds
+        appliedDisabledAgents = newSettings.disabledAgents
         guard newConfiguration != configuration else {
             // Appearance-only changes must not tear down the file watcher or scan timer.
-            if active && cadenceChanged { restartCapture() }
+            if active && (cadenceChanged || agentsChanged) {
+                restartCapture()
+                if agentsChanged { Task { await refresh() } }
+            }
             return
         }
         configuration = newConfiguration
@@ -276,7 +288,7 @@ final class HandoffModel: ObservableObject {
                         try await extract(service, id: id, model: model, key: key)
                         try Task.checkCancellation()
                         try await service.finishWatch(id, revision: revision, success: true)
-                        memoryExtractionMessage = String(localized: "memory.semantic.success", bundle: .appResources)
+                        memoryExtractionMessage = AppLanguage.text("memory.semantic.success")
                         await publishScanProgress(service)
                     } catch {
                         if Task.isCancelled { break }
@@ -320,7 +332,7 @@ final class HandoffModel: ObservableObject {
                 let key = try MemoryModelKeychain.load(endpoint: url)
                 try await extract(service, id: id, model: model, key: key)
                 await publishScanProgress(service)
-                memoryExtractionMessage = String(localized: "memory.semantic.success", bundle: .appResources)
+                memoryExtractionMessage = AppLanguage.text("memory.semantic.success")
             } catch { memoryExtractionMessage = error.localizedDescription }
         }
     }
@@ -378,7 +390,7 @@ final class HandoffModel: ObservableObject {
         for session in waiting {
             let agent = Self.agentName(session.id.agent)
             RunNotifier.shared.deliver(
-                title: String(format: String(localized: "handoff.run.approvalTitle", bundle: .appResources), agent),
+                title: String(format: AppLanguage.text("handoff.run.approvalTitle"), agent),
                 subtitle: projectName(session),
                 body: Self.noticeSubject(session),
                 session: session.id
@@ -387,7 +399,7 @@ final class HandoffModel: ObservableObject {
         for session in ended {
             let agent = Self.agentName(session.id.agent)
             RunNotifier.shared.deliver(
-                title: String(format: String(localized: "handoff.run.endedTitle", bundle: .appResources), agent),
+                title: String(format: AppLanguage.text("handoff.run.endedTitle"), agent),
                 subtitle: projectName(session),
                 body: Self.noticeSubject(session),
                 session: session.id
@@ -411,13 +423,7 @@ final class HandoffModel: ObservableObject {
     }
 
     static func agentName(_ agent: String) -> String {
-        switch agent {
-        case "dsh": "DeepSeek Harness"
-        case "cursor": "Cursor"
-        case "antigravity": "Antigravity"
-        case "claude": "Claude Code"
-        default: "Codex"
-        }
+        AgentAppCatalog.name(agent)
     }
 
     func load(_ id: SessionID, before: Int? = nil, limit: Int = 30) async -> DisplaySessionPage? {
@@ -441,30 +447,41 @@ final class HandoffModel: ObservableObject {
         }
     }
 
+    private var enabledAgents: Set<String> {
+        Set(HandoffService.supportedAgents.filter { settingsStore.settings.agentEnabled($0) })
+    }
+
     private var captureSources: Set<String> {
         var sources: Set<String> = ["codex", "dsh"]
         if configuration.cursorUserRoot != nil { sources.insert("cursor") }
         if configuration.claudeRoot != nil { sources.insert("claude") }
         if configuration.antigravityRoot != nil { sources.insert("antigravity") }
-        return sources
+        return sources.intersection(enabledAgents)
     }
 
     /// Session logs, plus the agent files that hold the live conversation name and project path.
     private var watchPaths: [String] {
         let codexHome = configuration.codexRoot.deletingLastPathComponent()
         let dshHome = configuration.dshRoot.deletingLastPathComponent()
-        var paths = [configuration.codexRoot.path, configuration.dshRoot.path, dshHome.appendingPathComponent("storages").path]
-        paths.append(codexHome.appendingPathComponent("session_index.jsonl").path)
-        if let files = try? FileManager.default.contentsOfDirectory(at: codexHome, includingPropertiesForKeys: nil) {
-            for file in files where file.lastPathComponent.range(of: #"^state_\d+\.sqlite(-wal)?$"#, options: .regularExpression) != nil {
-                paths.append(file.path)
+        var paths: [String] = []
+        if enabledAgents.contains("codex") {
+            paths.append(configuration.codexRoot.path)
+            paths.append(codexHome.appendingPathComponent("session_index.jsonl").path)
+            if let files = try? FileManager.default.contentsOfDirectory(at: codexHome, includingPropertiesForKeys: nil) {
+                for file in files where file.lastPathComponent.range(of: #"^state_\d+\.sqlite(-wal)?$"#, options: .regularExpression) != nil {
+                    paths.append(file.path)
+                }
             }
         }
-        if let claude = configuration.claudeRoot { paths.append(claude.path) }
-        if let cursor = configuration.cursorUserRoot {
+        if enabledAgents.contains("dsh") {
+            paths.append(configuration.dshRoot.path)
+            paths.append(dshHome.appendingPathComponent("storages").path)
+        }
+        if enabledAgents.contains("claude"), let claude = configuration.claudeRoot { paths.append(claude.path) }
+        if enabledAgents.contains("cursor"), let cursor = configuration.cursorUserRoot {
             paths.append(cursor.appendingPathComponent("globalStorage").path)
         }
-        if let antigravity = configuration.antigravityRoot {
+        if enabledAgents.contains("antigravity"), let antigravity = configuration.antigravityRoot {
             paths.append(antigravity.appendingPathComponent("brain").path)
             paths.append(antigravity.appendingPathComponent("conversation_summaries.db").path)
             paths.append(antigravity.appendingPathComponent("conversation_summaries.db-wal").path)
@@ -490,7 +507,9 @@ final class HandoffModel: ObservableObject {
             if let antigravityHome, path.hasPrefix(antigravityHome) { matched.insert("antigravity") }
             if let antigravityProjects, path.hasPrefix(antigravityProjects) { matched.insert("antigravity") }
         }
-        return matched.isEmpty ? captureSources : matched
+        let allowed = enabledAgents
+        let chosen = matched.isEmpty ? captureSources : matched.intersection(allowed)
+        return chosen
     }
 
     private func restartCapture() {
@@ -523,7 +542,8 @@ final class HandoffModel: ObservableObject {
                 do { try await Task.sleep(for: .seconds(2)) } catch { return }
                 guard let self, !Task.isCancelled else { return }
                 let live = self.sessions.contains { $0.runState == .running || $0.runState == .awaitingApproval }
-                if live { await self.refresh(sources: ["codex", "dsh", "antigravity", "claude"]) }
+                let sources = ["codex", "dsh", "antigravity", "claude"].filter { self.settingsStore.settings.agentEnabled($0) }
+                if live, !sources.isEmpty { await self.refresh(sources: Set(sources)) }
             }
         }
     }

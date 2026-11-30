@@ -8,12 +8,17 @@ final class RunNotifier: NSObject, UNUserNotificationCenterDelegate, @unchecked 
     var onOpen: (@Sendable (String, String) -> Void)?
 
     func start() {
+        guard Self.notificationsAvailable else { return }
         let center = UNUserNotificationCenter.current()
         center.delegate = self
         center.requestAuthorization(options: [.alert, .sound]) { _, _ in }
     }
 
     func deliver(title: String, subtitle: String? = nil, body: String, session: SessionID? = nil) {
+        guard Self.notificationsAvailable else {
+            Self.banner(title: title, subtitle: subtitle, body: body)
+            return
+        }
         let center = UNUserNotificationCenter.current()
         center.getNotificationSettings { settings in
             let alertsEnabled = settings.alertSetting == .enabled
@@ -58,6 +63,11 @@ final class RunNotifier: NSObject, UNUserNotificationCenterDelegate, @unchecked 
             guard error != nil else { return }
             Self.banner(title: title, subtitle: subtitle, body: body)
         }
+    }
+
+    /// UserNotifications requires an app bundle. Xcode and SwiftPM launch the bare executable.
+    private static var notificationsAvailable: Bool {
+        Bundle.main.bundleURL.pathExtension == "app"
     }
 
     /// Notification Center drops alerts for this ad-hoc bundle. Show the same text through the system banner.

@@ -19,10 +19,20 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var scanIntervalSeconds: Int
     /// GUI-only preference; the MCP helper ignores it.
     public var appearance: AppearancePreference
+    /// GUI-only preference; the MCP helper ignores it.
+    public var language: LanguagePreference
     public var memoryModel: MemoryModelConfiguration
     /// Agent defaults; individual session overrides live with the session database.
     public var memoryAutoUpdateAgents: Set<String>
     public var memoryAutoUpdateMessageThreshold: Int
+    /// API accounts whose keys live in the Keychain. Local Claude and Codex logins are not stored here.
+    public var apiAccounts: [ManagedAPIAccount]
+    /// Provider chosen for each agent. The API key lives in the Keychain, not here.
+    public var agentProviders: [String: AgentProviderProfile]
+    /// Known agents the user turned off. An absent key keeps every agent on.
+    public var disabledAgents: Set<String>
+    /// Enabled agents hidden from the rail and filter chips. They still capture.
+    public var hiddenAgents: Set<String>
 
     public static let defaultMemoryMessageThreshold = 20
     public static let memoryMessageThresholdChoices = [10, 20, 40]
@@ -40,9 +50,14 @@ public struct AppSettings: Codable, Equatable, Sendable {
         watchAutomatically: Bool = true,
         scanIntervalSeconds: Int = AppSettings.defaultScanIntervalSeconds,
         appearance: AppearancePreference = .system,
+        language: LanguagePreference = .system,
         memoryModel: MemoryModelConfiguration = MemoryModelConfiguration(),
         memoryAutoUpdateAgents: Set<String> = [],
-        memoryAutoUpdateMessageThreshold: Int = AppSettings.defaultMemoryMessageThreshold
+        memoryAutoUpdateMessageThreshold: Int = AppSettings.defaultMemoryMessageThreshold,
+        apiAccounts: [ManagedAPIAccount] = [],
+        agentProviders: [String: AgentProviderProfile] = [:],
+        disabledAgents: Set<String> = [],
+        hiddenAgents: Set<String> = []
     ) {
         self.codexSessionsPath = codexSessionsPath
         self.dshSessionsPath = dshSessionsPath
@@ -53,13 +68,18 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.watchAutomatically = watchAutomatically
         self.scanIntervalSeconds = scanIntervalSeconds
         self.appearance = appearance
+        self.language = language
         self.memoryModel = memoryModel
         self.memoryAutoUpdateAgents = memoryAutoUpdateAgents
         self.memoryAutoUpdateMessageThreshold = Self.memoryMessageThresholdChoices.contains(memoryAutoUpdateMessageThreshold) ? memoryAutoUpdateMessageThreshold : Self.defaultMemoryMessageThreshold
+        self.apiAccounts = apiAccounts
+        self.agentProviders = agentProviders
+        self.disabledAgents = disabledAgents
+        self.hiddenAgents = hiddenAgents
     }
 
     private enum CodingKeys: String, CodingKey {
-        case claudeProjectsPath, codexSessionsPath, dshSessionsPath, cursorUserPath, antigravityPath, databasePath, watchAutomatically, scanIntervalSeconds, appearance, memoryModel, memoryAutoUpdateAgents, memoryAutoUpdateMessageThreshold
+        case claudeProjectsPath, codexSessionsPath, dshSessionsPath, cursorUserPath, antigravityPath, databasePath, watchAutomatically, scanIntervalSeconds, appearance, language, memoryModel, memoryAutoUpdateAgents, memoryAutoUpdateMessageThreshold, apiAccounts, agentProviders, disabledAgents, hiddenAgents
     }
 
     /// Missing or unknown keys fall back to defaults so older files stay readable.
@@ -76,10 +96,25 @@ public struct AppSettings: Codable, Equatable, Sendable {
         scanIntervalSeconds = Self.scanIntervalChoices.contains(interval) ? interval : Self.defaultScanIntervalSeconds
         let appearance = try container.decodeIfPresent(String.self, forKey: .appearance)
         self.appearance = appearance.flatMap(AppearancePreference.init(rawValue:)) ?? .system
+        let language = try container.decodeIfPresent(String.self, forKey: .language)
+        self.language = language.flatMap(LanguagePreference.init(rawValue:)) ?? .system
         memoryAutoUpdateAgents = try container.decodeIfPresent(Set<String>.self, forKey: .memoryAutoUpdateAgents) ?? []
         let threshold = try container.decodeIfPresent(Int.self, forKey: .memoryAutoUpdateMessageThreshold) ?? Self.defaultMemoryMessageThreshold
         memoryAutoUpdateMessageThreshold = Self.memoryMessageThresholdChoices.contains(threshold) ? threshold : Self.defaultMemoryMessageThreshold
         memoryModel = try container.decodeIfPresent(MemoryModelConfiguration.self, forKey: .memoryModel) ?? MemoryModelConfiguration()
+        apiAccounts = try container.decodeIfPresent([ManagedAPIAccount].self, forKey: .apiAccounts) ?? []
+        agentProviders = try container.decodeIfPresent([String: AgentProviderProfile].self, forKey: .agentProviders) ?? [:]
+        disabledAgents = try container.decodeIfPresent(Set<String>.self, forKey: .disabledAgents) ?? []
+        hiddenAgents = try container.decodeIfPresent(Set<String>.self, forKey: .hiddenAgents) ?? []
+    }
+
+    public func agentEnabled(_ id: String) -> Bool {
+        HandoffService.supportedAgents.contains(id) && !disabledAgents.contains(id) && !hiddenAgents.contains(id)
+    }
+
+    /// Sidebar entry. For a captured agent this stays aligned with capture: hidden means not collected.
+    public func agentShown(_ id: String) -> Bool {
+        agentEnabled(id)
     }
 
     public var hasCustomPaths: Bool {

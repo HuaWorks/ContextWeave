@@ -2,6 +2,26 @@ import XCTest
 @testable import ContextWeaveCore
 
 final class AgentIntegrationTests: XCTestCase {
+    func testJSONMCPInventoryOmitsSecretsAndCopiesOnlyMissingServers() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let source = root.appendingPathComponent("claude.json")
+        let destination = root.appendingPathComponent("cursor.json")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let original = #"{"mcpServers":{"docs":{"command":"/usr/bin/true","env":{"TOKEN":"secret"}}}}"#
+        try original.write(to: source, atomically: true, encoding: .utf8)
+        try "{}".write(to: destination, atomically: true, encoding: .utf8)
+        let listed = AgentIntegration.mcpInventory(agent: "claude", configURL: source)
+        XCTAssertEqual(listed.map(\.name), ["docs"])
+        XCTAssertEqual(listed.first?.summary, "true")
+        XCTAssertFalse(listed.first?.summary.contains("secret") ?? true)
+        _ = try AgentIntegration.copyJSONMCPServer("docs", from: source, to: [destination])
+        let copied = try String(contentsOf: destination)
+        XCTAssertTrue(copied.contains("\"docs\""))
+        XCTAssertTrue(copied.contains("secret"))
+        let again = try AgentIntegration.copyJSONMCPServer("docs", from: source, to: [destination])
+        XCTAssertEqual(again, ["Already present in cursor.json"])
+    }
+
     func testCodexProjectPathDoesNotCountAsServerRegistration() throws {
         let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
@@ -83,6 +103,36 @@ final class AgentIntegrationTests: XCTestCase {
             XCTAssertTrue(updated.contains("BEGIN ContextWeave"))
             XCTAssertEqual(try AgentIntegration.removing(input).trimmingCharacters(in: .whitespacesAndNewlines), "")
         }
+    }
+
+    func testCodexRecoversFloatTimeoutsAndMovedEndMarker() throws {
+        let input = """
+        [mcp_servers.other]
+        command = "keep"
+
+        [mcp_servers.contextweave]
+        command = "/old/contextweave-mcp"
+        startup_timeout_sec = 60.0
+        tool_timeout_sec = 120.0
+
+        [mcp_servers.contextweave.env]
+        CONTEXTWEAVE_MANAGED = "1"
+
+        [desktop]
+        keep = true
+        # END ContextWeave managed MCP
+        """
+        let snippet = AgentIntegration.codexSnippet(executable: "/usr/bin/true")
+        let updated = try AgentIntegration.merging(input, snippet: snippet)
+        XCTAssertTrue(updated.contains("command = \"/usr/bin/true\""))
+        XCTAssertTrue(updated.contains("[desktop]\nkeep = true"))
+        XCTAssertFalse(updated.contains("/old/contextweave-mcp"))
+        XCTAssertEqual(updated.components(separatedBy: "# END ContextWeave managed MCP").count - 1, 1)
+        let removed = try AgentIntegration.removing(input)
+        XCTAssertTrue(removed.contains("keep = true"))
+        XCTAssertTrue(removed.contains("command = \"keep\""))
+        XCTAssertFalse(removed.contains("contextweave"))
+        XCTAssertFalse(removed.contains("END ContextWeave"))
     }
 
     func testCodexRecoveryRefusesUnknownOrAmbiguousConfiguration() throws {

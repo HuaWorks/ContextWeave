@@ -4,6 +4,7 @@ import ContextWeaveCore
 
 struct ContentView: View {
     @EnvironmentObject private var model: HandoffModel
+    @EnvironmentObject private var settings: SettingsStore
     @State private var selected: SessionID?
     @State private var collapsedProjects: Set<String> = []
     @State private var expandedSessionProjects: Set<String> = []
@@ -20,13 +21,15 @@ struct ContentView: View {
     @State private var archivedAgentFilter: String?
     @State private var archivedPreview: SessionSummary?
     @State private var selectedTab: MainTab = .sessions
+    @State private var sideTool: SideTool?
     private static let transcriptBottomID = "transcript-bottom"
     private static let transcriptTopID = "transcript-top"
     @AppStorage("contextweave.agentRailShowsNames") private var showsAgentNames = true
 
     private var filtered: [SessionSummary] {
         model.sessions.filter { item in
-            agentFilter == nil || item.source.id.agent == agentFilter
+            settings.settings.agentEnabled(item.source.id.agent)
+                && (agentFilter == nil || item.source.id.agent == agentFilter)
         }
     }
     private struct ProjectGroup: Identifiable {
@@ -83,18 +86,18 @@ struct ContentView: View {
     }
 
     private func projectLabel(_ id: String?) -> String {
-        guard let id, let label = projectChoices.first(where: { $0.id == id })?.label else { return String(localized: "handoff.noProject", bundle: .appResources) }
+        guard let id, let label = projectChoices.first(where: { $0.id == id })?.label else { return AppLanguage.text("handoff.noProject") }
         return label
     }
     private func projectLabel(for item: SessionSummary) -> String {
         if let id = item.stableProjectID, let label = projectChoices.first(where: { $0.id == id })?.label { return label }
         if let path = item.projectID, !path.isEmpty { return URL(fileURLWithPath: path).lastPathComponent }
-        return String(localized: "handoff.noProject", bundle: .appResources)
+        return AppLanguage.text("handoff.noProject")
     }
 
     var body: some View {
         HStack(spacing: 0) {
-            AppRail(selectedTab: $selectedTab)
+            AppRail(selectedTab: $selectedTab, sideTool: $sideTool)
             content
         }
         .background(Weave.canvas)
@@ -119,10 +122,19 @@ struct ContentView: View {
     }
 
     @ViewBuilder private var content: some View {
-        switch selectedTab {
-        case .sessions: sessionsPage
-        case .memory: MemoryPage(projectLabel: projectLabel, openSession: reveal)
-        case .archived: archivedPage
+        if let sideTool {
+            switch sideTool {
+            case .agents: AgentConfigurationPage()
+            case .mcp: MCPManagementPage()
+            case .skills: SkillsPlaceholderPage()
+            }
+        } else {
+            switch selectedTab {
+            case .sessions: sessionsPage
+            case .memory: MemoryPage(projectLabel: projectLabel, openSession: reveal)
+            case .usage: UsagePage()
+            case .archived: archivedPage
+            }
         }
     }
 
@@ -171,10 +183,19 @@ struct ContentView: View {
         .onChange(of: agentFilter) { _ in
             if let selected, !filtered.contains(where: { $0.id == selected }) { self.selected = nil }
         }
+        .onChange(of: settings.settings.disabledAgents) { _ in reconcileAgentFilters() }
+        .onChange(of: settings.settings.hiddenAgents) { _ in reconcileAgentFilters() }
+    }
+
+    private func reconcileAgentFilters() {
+        if let agentFilter, !settings.settings.agentShown(agentFilter) { self.agentFilter = nil }
+        if let archivedAgentFilter, !settings.settings.agentShown(archivedAgentFilter) { self.archivedAgentFilter = nil }
+        if let selected, !filtered.contains(where: { $0.id == selected }) { self.selected = nil }
     }
 
     private var archivedFiltered: [SessionSummary] {
         model.archivedSessions
+            .filter { settings.settings.agentEnabled($0.source.id.agent) }
             .filter { archivedAgentFilter == nil || $0.source.id.agent == archivedAgentFilter }
             .sorted {
                 let left = $0.archivedAt ?? 0, right = $1.archivedAt ?? 0
@@ -237,16 +258,16 @@ struct ContentView: View {
                 }
                 .frame(width: 42, height: 42)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("tab.archived", bundle: .appResources)
+                    Text(AppLanguage.text("tab.archived"))
                         .font(.system(size: 22, weight: .semibold))
-                    Text("archive.subtitle", bundle: .appResources)
+                    Text(AppLanguage.text("archive.subtitle"))
                         .font(.caption)
                         .foregroundStyle(Weave.muted)
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: 620, alignment: .leading)
                 }
                 Spacer(minLength: 8)
-                Text(String(format: String(localized: "archive.count", bundle: .appResources), archivedFiltered.count))
+                Text(String(format: AppLanguage.text("archive.count"), archivedFiltered.count))
                     .font(.caption.weight(.medium))
                     .foregroundStyle(Weave.muted)
                     .padding(.horizontal, 9)
@@ -264,16 +285,14 @@ struct ContentView: View {
                     }
                     .buttonStyle(.plain)
                     .foregroundStyle(Weave.muted)
-                    .help(Text("handoff.refresh", bundle: .appResources))
+                    .help(Text(AppLanguage.text("handoff.refresh")))
                 }
             }
             HStack(spacing: 8) {
-                archivedChip(nil, label: String(localized: "handoff.agent.rail.all", bundle: .appResources))
-                archivedChip("codex", label: "Codex")
-                archivedChip("dsh", label: "DeepSeek Harness")
-                archivedChip("cursor", label: "Cursor")
-                archivedChip("antigravity", label: "Antigravity")
-                archivedChip("claude", label: "Claude Code")
+                archivedChip(nil, label: AppLanguage.text("handoff.agent.rail.all"))
+                ForEach(HandoffService.supportedAgents.filter { settings.settings.agentShown($0) }, id: \.self) { agent in
+                    archivedChip(agent, label: HandoffModel.agentName(agent))
+                }
             }
         }
         .padding(.horizontal, 24)
@@ -311,9 +330,9 @@ struct ContentView: View {
             Image(systemName: "archivebox")
                 .font(.system(size: 38, weight: .light))
                 .foregroundStyle(Weave.muted)
-            Text("archive.emptyTitle", bundle: .appResources)
+            Text(AppLanguage.text("archive.emptyTitle"))
                 .font(.title3.weight(.semibold))
-            Text("archive.emptyBody", bundle: .appResources)
+            Text(AppLanguage.text("archive.emptyBody"))
                 .font(.callout)
                 .foregroundStyle(Weave.muted)
                 .multilineTextAlignment(.center)
@@ -367,7 +386,7 @@ struct ContentView: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 12) {
                 if projectGroups.isEmpty {
-                    Text("handoff.hint", bundle: .appResources)
+                    Text(AppLanguage.text("handoff.hint"))
                         .font(.caption)
                         .foregroundStyle(Weave.muted)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -442,7 +461,7 @@ struct ContentView: View {
                                     .frame(height: 1)
                                     .id(Self.transcriptTopID)
                                     .onAppear { autoLoadEarlier(session) }
-                                Button(String(localized: "handoff.earlier", bundle: .appResources)) {
+                                Button(AppLanguage.text("handoff.earlier")) {
                                     Task { await loadEarlier(session.source.id) }
                                 }
                                 .disabled(loadingEarlier)
@@ -488,7 +507,7 @@ struct ContentView: View {
                                 isAtBottom = true
                                 scrollToTranscriptBottom(proxy)
                             } label: {
-                                Label(String(localized: "handoff.jumpToLatest", bundle: .appResources), systemImage: "arrow.down")
+                                Label(AppLanguage.text("handoff.jumpToLatest"), systemImage: "arrow.down")
                                     .font(.caption.weight(.semibold))
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 6)
@@ -583,7 +602,7 @@ struct ContentView: View {
                         }
                     }
                 } label: {
-                    Label(copied ? String(localized: "handoff.copied", bundle: .appResources) : String(localized: "handoff.copy", bundle: .appResources), systemImage: copied ? "checkmark" : "doc.on.doc")
+                    Label(copied ? AppLanguage.text("handoff.copied") : AppLanguage.text("handoff.copy"), systemImage: copied ? "checkmark" : "doc.on.doc")
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.regular)
@@ -604,10 +623,15 @@ struct ContentView: View {
 }
 
 private struct EmptyHandoff: View {
-    private let agents = ["codex", "dsh", "cursor", "antigravity", "claude"]
+    @EnvironmentObject private var settings: SettingsStore
+
+    private var agents: [String] {
+        HandoffService.supportedAgents.filter { settings.settings.agentShown($0) }
+    }
 
     var body: some View {
         VStack(spacing: 28) {
+            if !agents.isEmpty {
             ZStack {
                 Capsule()
                     .fill(Weave.thread.opacity(0.55))
@@ -621,7 +645,8 @@ private struct EmptyHandoff: View {
                     }
                 }
             }
-            Text("welcome.tagline", bundle: .appResources)
+            }
+            Text(AppLanguage.text("welcome.tagline"))
                 .font(.system(size: 15, weight: .medium))
                 .foregroundStyle(Weave.muted)
                 .multilineTextAlignment(.center)
@@ -686,8 +711,8 @@ private struct SessionOverflowButton: View {
                 Image(systemName: expanded ? "chevron.up" : "chevron.down")
                     .font(.system(size: 11, weight: .bold))
                 Text(expanded
-                    ? String(localized: "handoff.sessions.less", bundle: .appResources)
-                    : String(localized: "handoff.sessions.more", bundle: .appResources))
+                    ? AppLanguage.text("handoff.sessions.less")
+                    : AppLanguage.text("handoff.sessions.more"))
                     .lineLimit(1)
                 if !expanded {
                     Text("\(hiddenCount)")
@@ -737,9 +762,9 @@ private struct RunBadge: View {
 
     private var title: String {
         switch state {
-        case .running: String(localized: "handoff.run.running", bundle: .appResources)
-        case .awaitingApproval: String(localized: "handoff.run.approval", bundle: .appResources)
-        case .finished, .aborted: String(localized: "handoff.run.ended", bundle: .appResources)
+        case .running: AppLanguage.text("handoff.run.running")
+        case .awaitingApproval: AppLanguage.text("handoff.run.approval")
+        case .finished, .aborted: AppLanguage.text("handoff.run.ended")
         }
     }
 
@@ -762,7 +787,7 @@ private struct SessionIdentityText: View {
             .lineLimit(1)
             .truncationMode(.middle)
             .help(id)
-            .accessibilityLabel(Text("handoff.session.id", bundle: .appResources))
+            .accessibilityLabel(Text(AppLanguage.text("handoff.session.id")))
             .accessibilityValue(Text(id))
     }
 }
@@ -869,6 +894,7 @@ private struct AppMark: View {
 
 private struct AppRail: View {
     @Binding var selectedTab: MainTab
+    @Binding var sideTool: SideTool?
     @State private var isHoveringSettings = false
 
     var body: some View {
@@ -886,13 +912,22 @@ private struct AppRail: View {
                 .padding(.top, 12)
             VStack(spacing: 6) {
                 ForEach(MainTab.allCases) { tab in
-                    AppTabButton(tab: tab, selected: selectedTab == tab) {
+                    AppTabButton(tab: tab, selected: sideTool == nil && selectedTab == tab) {
+                        sideTool = nil
                         selectedTab = tab
                     }
                 }
             }
             .padding(.top, 10)
             Spacer(minLength: 0)
+            VStack(spacing: 6) {
+                ForEach([SideTool.agents, .skills, .mcp]) { tool in
+                    RailIconButton(symbol: tool.icon, title: tool.title, selected: sideTool == tool) {
+                        sideTool = sideTool == tool ? nil : tool
+                    }
+                }
+            }
+            .padding(.bottom, 8)
             Group {
                 if #available(macOS 14, *) {
                     SettingsLink { settingsIcon }
@@ -903,8 +938,8 @@ private struct AppRail: View {
             .buttonStyle(.plain)
             .foregroundStyle(isHoveringSettings ? Weave.thread : Weave.muted)
             .onHover { isHoveringSettings = $0 }
-            .help(Text("settings.open", bundle: .appResources))
-            .accessibilityLabel(Text("settings.open", bundle: .appResources))
+            .help(Text(AppLanguage.text("settings.open")))
+            .accessibilityLabel(Text(AppLanguage.text("settings.open")))
             .padding(.bottom, 12)
         }
         .frame(width: 52)
@@ -928,56 +963,25 @@ private struct AppRail: View {
 private struct ProjectAgentRail: View {
     @Binding var agentFilter: String?
     @EnvironmentObject private var model: HandoffModel
+    @EnvironmentObject private var settings: SettingsStore
     @AppStorage("contextweave.agentRailShowsNames") private var showsNames = true
     @State private var isHoveringRefresh = false
     @State private var isHoveringCollapse = false
+    @State private var quotas: [String: String] = [:]
 
     var body: some View {
         VStack(spacing: 4) {
             AgentRailButton(
                 symbol: "circle.grid.2x2",
-                name: String(localized: "handoff.agent.rail.all", bundle: .appResources),
+                name: AppLanguage.text("handoff.agent.rail.all"),
                 compact: !showsNames,
                 tint: Weave.thread,
                 selected: agentFilter == nil,
-                help: String(localized: "handoff.agent.all", bundle: .appResources)
+                help: AppLanguage.text("handoff.agent.all")
             ) { agentFilter = nil }
-            AgentRailButton(
-                agent: "codex",
-                name: "Codex",
-                compact: !showsNames,
-                tint: Weave.codex,
-                selected: agentFilter == "codex",
-                help: "Codex"
-            ) { agentFilter = "codex" }
-            AgentRailButton(
-                agent: "dsh",
-                name: "DeepSeek Harness",
-                compact: !showsNames,
-                tint: Weave.harness,
-                selected: agentFilter == "dsh",
-                help: "DeepSeek Harness"
-            ) { agentFilter = "dsh" }
-            AgentRailButton(
-                agent: "cursor",
-                name: "Cursor",
-                compact: !showsNames,
-                tint: Weave.cursor,
-                selected: agentFilter == "cursor",
-                help: "Cursor"
-            ) { agentFilter = "cursor" }
-            AgentRailButton(
-                agent: "antigravity",
-                name: "Antigravity",
-                compact: !showsNames,
-                tint: Weave.antigravity,
-                selected: agentFilter == "antigravity",
-                help: "Antigravity"
-            ) { agentFilter = "antigravity" }
-            AgentRailButton(
-                agent: "claude", name: "Claude Code", compact: !showsNames,
-                tint: Weave.claude, selected: agentFilter == "claude", help: "Claude Code"
-            ) { agentFilter = "claude" }
+            ForEach(HandoffService.supportedAgents.filter { settings.settings.agentShown($0) }, id: \.self) { agent in
+                agentButton(agent, HandoffModel.agentName(agent), Weave.agent(agent))
+            }
             Spacer(minLength: 0)
             Rectangle()
                 .fill(Weave.line)
@@ -993,6 +997,46 @@ private struct ProjectAgentRail: View {
         .frame(width: showsNames ? 176 : 48)
         .frame(maxHeight: .infinity)
         .overlay(alignment: .trailing) { Rectangle().fill(Weave.line).frame(width: 1) }
+        .task { await loadQuotas() }
+    }
+
+    private func agentButton(_ agent: String, _ name: String, _ tint: Color) -> some View {
+        AgentRailButton(
+            agent: agent,
+            name: name,
+            quota: showsNames ? quotas[agent] : nil,
+            compact: !showsNames,
+            tint: tint,
+            selected: agentFilter == agent,
+            help: quotas[agent].map { "\(name) · \($0)" } ?? name
+        ) { agentFilter = agent }
+    }
+
+    private func loadQuotas() async {
+        if settings.settings.agentShown("claude"), claudeLoginCanQuery() {
+            await loadQuota("claude") { try await AccountQuotaService.claude() }
+        }
+        if settings.settings.agentShown("codex") {
+            await loadQuota("codex") { try await AccountQuotaService.codex(home: AppPaths.codexHome) }
+        }
+        if settings.settings.agentShown("antigravity"),
+           let path = AgentAppCatalog.snapshot().first(where: { $0.agent == "antigravity" })?.path,
+           !path.hasSuffix(".app") {
+            let config = try? Data(contentsOf: AppPaths.antigravityConfigHome.appendingPathComponent("config.json"))
+            await loadQuota("antigravity") { try await OfficialQuota.antigravity(executable: path, config: config) }
+        }
+    }
+
+    private func claudeLoginCanQuery() -> Bool {
+        let paths = ClaudePaths()
+        let config = try? Data(contentsOf: paths.configuration)
+        let settings = try? Data(contentsOf: paths.directory.appendingPathComponent("settings.json"))
+        return LocalAccountCatalog.claude(config: config, settings: settings, environment: ProcessInfo.processInfo.environment).canQuery
+    }
+
+    private func loadQuota(_ agent: String, _ query: () async throws -> AccountQuota) async {
+        guard let quota = try? await query() else { return }
+        quotas[agent] = QuotaCaption.text(quota)
     }
 
     private var refreshAction: some View {
@@ -1010,7 +1054,7 @@ private struct ProjectAgentRail: View {
                         .frame(width: 16, height: 16)
                 }
                 if showsNames {
-                    Text("handoff.refresh", bundle: .appResources)
+                    Text(AppLanguage.text("handoff.refresh"))
                         .font(.caption.weight(.medium))
                         .lineLimit(1)
                     Spacer(minLength: 0)
@@ -1029,8 +1073,8 @@ private struct ProjectAgentRail: View {
         .buttonStyle(.plain)
         .onHover { isHoveringRefresh = $0 }
         .disabled(model.isManualScanning)
-        .help(Text("handoff.refresh", bundle: .appResources))
-        .accessibilityLabel(Text("handoff.refresh", bundle: .appResources))
+        .help(Text(AppLanguage.text("handoff.refresh")))
+        .accessibilityLabel(Text(AppLanguage.text("handoff.refresh")))
     }
 
     private var collapseAction: some View {
@@ -1042,7 +1086,7 @@ private struct ProjectAgentRail: View {
                     .font(.system(size: 11, weight: .bold))
                     .frame(width: 16, height: 16)
                 if showsNames {
-                    Text("handoff.agent.rail.collapse", bundle: .appResources)
+                    Text(AppLanguage.text("handoff.agent.rail.collapse"))
                         .font(.caption.weight(.medium))
                         .lineLimit(1)
                     Spacer(minLength: 0)
@@ -1060,8 +1104,8 @@ private struct ProjectAgentRail: View {
         }
         .buttonStyle(.plain)
         .onHover { isHoveringCollapse = $0 }
-        .help(Text(showsNames ? "handoff.agent.rail.collapse" : "handoff.agent.rail.expand", bundle: .appResources))
-        .accessibilityLabel(Text(showsNames ? "handoff.agent.rail.collapse" : "handoff.agent.rail.expand", bundle: .appResources))
+        .help(Text(AppLanguage.text(showsNames ? "handoff.agent.rail.collapse" : "handoff.agent.rail.expand")))
+        .accessibilityLabel(Text(AppLanguage.text(showsNames ? "handoff.agent.rail.collapse" : "handoff.agent.rail.expand")))
     }
 }
 
@@ -1069,6 +1113,7 @@ private struct AgentRailButton: View {
     var symbol: String? = nil
     var agent: String? = nil
     let name: String
+    var quota: String? = nil
     var compact = false
     let tint: Color
     let selected: Bool
@@ -1081,9 +1126,17 @@ private struct AgentRailButton: View {
             HStack(spacing: 6) {
                 mark
                 if !compact {
-                    Text(name)
-                        .font(.caption.weight(.medium))
-                        .lineLimit(1)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(name)
+                            .font(.caption.weight(.medium))
+                            .lineLimit(1)
+                        if let quota {
+                            Text(quota)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
                     Spacer(minLength: 0)
                 }
             }
@@ -1120,6 +1173,37 @@ private struct AgentRailButton: View {
     private var border: Color {
         if selected { return tint.opacity(0.55) }
         return hovering ? Weave.muted.opacity(0.35) : Weave.line
+    }
+}
+
+private struct RailIconButton: View {
+    let symbol: String
+    let title: String
+    let selected: Bool
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 16, weight: .medium))
+                .frame(width: 34, height: 34)
+                .foregroundStyle(selected ? Weave.thread : Weave.muted)
+                .background(
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(selected ? Weave.thread.opacity(0.16) : (hovering ? Weave.card : Color.clear))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .strokeBorder(selected ? Weave.thread.opacity(0.55) : (hovering ? Weave.line : Color.clear), lineWidth: 1)
+                )
+                .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help(Text(title))
+        .accessibilityLabel(Text(title))
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 

@@ -7,3 +7,10 @@ public enum AppearancePreference: String, CaseIterable, Codable, Sendable {
     case light
     case dark
 }
+
+/// Interface language. `.system` follows the macOS language list.
+public enum LanguagePreference: String, CaseIterable, Codable, Sendable {
+    case system
+    case chinese = "zh-Hans"
+    case english = "en"
+}
