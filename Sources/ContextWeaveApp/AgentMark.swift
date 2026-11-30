@@ -1,7 +1,7 @@
 import SwiftUI
 import AppKit
 
-/// Reads installed agent icons at runtime; third-party artwork is not bundled.
+/// Add agent-<id>.png to the bundled resources when introducing another agent.
 @MainActor
 struct AgentMark: View {
     let agent: String
@@ -9,11 +9,13 @@ struct AgentMark: View {
 
     var body: some View {
         Group {
-            if let artwork {
+            if let artwork = Self.artwork(for: agent) {
                 Image(nsImage: artwork)
                     .resizable()
                     .interpolation(.high)
-                    .aspectRatio(contentMode: .fill)
+                    .aspectRatio(contentMode: .fit)
+                    .padding(size * 0.1)
+                    .background(Color.white)
             } else {
                 Circle().fill(Weave.agent(agent))
             }
@@ -23,31 +25,13 @@ struct AgentMark: View {
         .accessibilityHidden(true)
     }
 
-    private var artwork: NSImage? {
-        AgentArtwork.image(for: agent)
-    }
-}
-
-@MainActor
-private enum AgentArtwork {
     private static var cache: [String: NSImage] = [:]
 
-    static func image(for agent: String) -> NSImage? {
-        if let cached = cache[agent] { return cached }
-        if agent == "claude", let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.anthropic.claudefordesktop") {
-            let image = NSWorkspace.shared.icon(forFile: app.path)
-            cache[agent] = image
-            return image
-        }
-        let path: String
-        switch agent {
-        case "dsh": path = "/Applications/DeepSeek Harness.app/Contents/Resources/icon.png"
-        case "cursor": path = "/Applications/Cursor.app/Contents/Resources/Cursor.icns"
-        case "antigravity": path = "/Applications/Antigravity.app/Contents/Resources/icon.icns"
-        case "codex": path = "/Applications/ChatGPT.app/Contents/Resources/icon-codex-light.png"
-        default: return nil
-        }
-        guard let image = NSImage(contentsOfFile: path) else { return nil }
+    private static func artwork(for agent: String) -> NSImage? {
+        if let image = cache[agent] { return image }
+        guard !agent.contains("/"),
+              let url = Bundle.appResources.url(forResource: "agent-" + agent, withExtension: "png"),
+              let image = NSImage(contentsOf: url) else { return nil }
         cache[agent] = image
         return image
     }
