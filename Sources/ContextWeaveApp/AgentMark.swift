@@ -17,7 +17,12 @@ struct AgentMark: View {
                     .padding(size * 0.1)
                     .background(Color.white)
             } else {
-                Circle().fill(Weave.agent(agent))
+                ZStack {
+                    Circle().fill(Weave.agent(agent))
+                    Text(String(AgentAppCatalog.name(agent).prefix(1)))
+                        .font(.system(size: size * 0.46, weight: .semibold))
+                        .foregroundStyle(.white)
+                }
             }
         }
         .frame(width: size, height: size)
