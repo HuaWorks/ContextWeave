@@ -1,7 +1,7 @@
 import SwiftUI
 import AppKit
 
-/// Bundled product marks. They identify each agent and are not loaded from installed apps.
+/// Add agent-<id>.png to the bundled resources when introducing another agent.
 @MainActor
 struct AgentMark: View {
     let agent: String
@@ -9,18 +9,15 @@ struct AgentMark: View {
 
     var body: some View {
         Group {
-            if let artwork {
+            if let artwork = Self.artwork(for: agent) {
                 Image(nsImage: artwork)
                     .resizable()
                     .interpolation(.high)
                     .aspectRatio(contentMode: .fit)
+                    .padding(size * 0.1)
+                    .background(Color.white)
             } else {
-                ZStack {
-                    Circle().fill(Weave.agent(agent))
-                    Text(String(AgentAppCatalog.name(agent).prefix(1)))
-                        .font(.system(size: size * 0.46, weight: .semibold))
-                        .foregroundStyle(.white)
-                }
+                Circle().fill(Weave.agent(agent))
             }
         }
         .frame(width: size, height: size)
@@ -28,36 +25,12 @@ struct AgentMark: View {
         .accessibilityHidden(true)
     }
 
-    private var artwork: NSImage? {
-        AgentArtwork.image(for: agent)
-    }
-}
-
-@MainActor
-private enum AgentArtwork {
     private static var cache: [String: NSImage] = [:]
-    private static let resources = [
-        "claude": "agent-claude",
-        "claude-desktop": "agent-claude-desktop",
-        "codex": "agent-codex",
-        "cursor": "agent-cursor",
-        "dsh": "agent-dsh",
-        "antigravity": "agent-antigravity",
-        "gemini": "agent-gemini",
-        "grokbuild": "agent-grok",
-        "opencode": "agent-opencode",
-        "openclaw": "agent-openclaw",
-        "hermes": "agent-hermes",
-        "kimi": "agent-kimi",
-        "mcode": "agent-mcode",
-        "copilot": "agent-copilot",
-        "zcode": "agent-zcode"
-    ]
 
-    static func image(for agent: String) -> NSImage? {
-        if let cached = cache[agent] { return cached }
-        guard let name = resources[agent],
-              let url = Bundle.appResources.url(forResource: name, withExtension: "png"),
+    private static func artwork(for agent: String) -> NSImage? {
+        if let image = cache[agent] { return image }
+        guard !agent.contains("/"),
+              let url = Bundle.appResources.url(forResource: "agent-" + agent, withExtension: "png"),
               let image = NSImage(contentsOf: url) else { return nil }
         cache[agent] = image
         return image

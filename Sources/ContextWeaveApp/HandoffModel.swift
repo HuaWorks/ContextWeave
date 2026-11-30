@@ -9,6 +9,7 @@ struct SessionFocus: Equatable {
 
 @MainActor
 final class HandoffModel: ObservableObject {
+    @Published var codexProjects = CodexProjectCatalog()
     @Published var sessions: [SessionSummary] = []
     @Published var archivedSessions: [SessionSummary] = []
     @Published var memories: [ProjectMemory] = []
@@ -122,6 +123,7 @@ final class HandoffModel: ObservableObject {
         configuration = newConfiguration
         service = nil
         configureService(newConfiguration)
+        codexProjects = CodexProjectCatalog()
         sessions = []
         archivedSessions = []
         memories = []
@@ -344,6 +346,7 @@ final class HandoffModel: ObservableObject {
         publishingScan = true
         defer { publishingScan = false }
         do {
+            let catalog = await source.codexProjectCatalog()
             let loaded = try await source.displaySessions()
             let loadedArchived = try await source.displayArchivedSessions()
             let loadedMemories = try await source.displayMemories()
@@ -353,6 +356,7 @@ final class HandoffModel: ObservableObject {
             let loadedWorkspaces = try await source.workspaceBindings()
             let loadedStats = try await source.stats()
             guard service === source else { return }
+            codexProjects = catalog
             projects = loadedProjects
             workspaces = loadedWorkspaces
             stats = loadedStats

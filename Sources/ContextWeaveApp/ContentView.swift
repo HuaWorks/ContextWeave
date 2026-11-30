@@ -38,17 +38,21 @@ struct ContentView: View {
         let sessions: [SessionSummary]
     }
     private var projectGroups: [ProjectGroup] {
-        let buckets = Dictionary(grouping: filtered) { item -> String in
-            if let id = item.stableProjectID, !id.isEmpty { return id }
-            if let path = item.projectID, !path.isEmpty { return path }
-            return ""
+        var buckets = Dictionary(grouping: filtered.filter { !isIndependentChat($0) }, by: groupKey)
+        var labels: [String: String] = [:]
+        if agentFilter == "codex" {
+            for (id, name) in model.codexProjects.names {
+                let key = "codex-project/" + id
+                labels[key] = name
+                if buckets[key] == nil { buckets[key] = [] }
+            }
         }
         return buckets.map { key, sessions in
             let ordered = sessions.sorted { lhs, rhs in
                 if lhs.lastActivity != rhs.lastActivity { return lhs.lastActivity > rhs.lastActivity }
                 return lhs.title.localizedStandardCompare(rhs.title) == .orderedAscending
             }
-            return ProjectGroup(id: key, label: projectLabel(for: ordered[0]), sessions: ordered)
+            return ProjectGroup(id: key, label: labels[key] ?? ordered.first.map { projectLabel(for: $0) } ?? key, sessions: ordered)
         }
         .sorted { lhs, rhs in
             let left = lhs.sessions.map(\.lastActivity).max() ?? 0
@@ -357,7 +361,25 @@ struct ContentView: View {
         .background(Weave.sidebar)
     }
 
+    private func isIndependentChat(_ item: SessionSummary) -> Bool {
+        guard agentFilter == "codex", item.source.id.agent == "codex" else { return false }
+        let thread = item.source.id.externalID
+        if let project = model.codexProjects.memberships[thread], model.codexProjects.names[project] != nil { return false }
+        return model.codexProjects.projectlessThreads.contains(thread)
+    }
+
+    private func sessionButton(_ item: SessionSummary) -> some View {
+        Button { selected = item.id } label: {
+            SessionCard(item: item, active: selected == item.id)
+        }
+        .buttonStyle(.plain)
+        .id(item.id)
+        .accessibilityAddTraits(selected == item.id ? .isSelected : [])
+    }
+
     private func groupKey(_ item: SessionSummary) -> String {
+        if agentFilter == "codex", let id = model.codexProjects.memberships[item.source.id.externalID],
+           model.codexProjects.names[id] != nil { return "codex-project/" + id }
         if let id = item.stableProjectID, !id.isEmpty { return id }
         if let path = item.projectID, !path.isEmpty { return path }
         return ""
@@ -385,7 +407,8 @@ struct ContentView: View {
         ScrollViewReader { proxy in
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 12) {
-                if projectGroups.isEmpty {
+                let independentChats = filtered.filter(isIndependentChat)
+                if projectGroups.isEmpty && independentChats.isEmpty {
                     Text(AppLanguage.text("handoff.hint"))
                         .font(.caption)
                         .foregroundStyle(Weave.muted)
@@ -405,12 +428,7 @@ struct ContentView: View {
                             let showAll = expandedSessionProjects.contains(group.id)
                             let visible = showAll ? group.sessions : Array(group.sessions.prefix(sessionPreviewLimit))
                             ForEach(visible) { item in
-                                Button { selected = item.id } label: {
-                                    SessionCard(item: item, active: selected == item.id)
-                                }
-                                .buttonStyle(.plain)
-                                .id(item.id)
-                                .accessibilityAddTraits(selected == item.id ? .isSelected : [])
+                                sessionButton(item)
                             }
                             if group.sessions.count > sessionPreviewLimit {
                                 SessionOverflowButton(
@@ -434,6 +452,7 @@ struct ContentView: View {
                             .strokeBorder(Weave.line, lineWidth: 1)
                     )
                 }
+                ForEach(independentChats) { item in sessionButton(item) }
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 12)
