@@ -413,10 +413,14 @@ public actor HandoffService {
         try store.list(project: project.map(resolveProjectReference))
     }
     /// Prepare privacy-safe display data off the UI actor, once per refresh.
+    public func codexProjectCatalog() -> CodexProjectCatalog {
+        AgentIdentityCatalog.codexProjects(home: configuration.codexRoot.deletingLastPathComponent())
+    }
+
     public func displaySessions() throws -> [SessionSummary] {
         let bindings = try store.workspaces()
         let paths = Dictionary(grouping: bindings, by: \.projectID).mapValues { $0.map(\.path) }
-        return try store.list().map { item in
+        return try store.list(limit: -1).map { item in
             let redactor = PathRedactor(workspacePaths: item.stableProjectID.flatMap { paths[$0] } ?? [])
             return SessionSummary(source: item.source, projectID: item.projectID, stableProjectID: item.stableProjectID, title: redactor.redact(item.title), messageCount: item.messageCount, lastActivity: item.lastActivity, runState: item.runState, archivedAt: item.archivedAt)
         }
