@@ -1,7 +1,7 @@
 import SwiftUI
 import AppKit
 
-/// Reads installed agent icons at runtime; third-party artwork is not bundled.
+/// Bundled product marks. They identify each agent and are not loaded from installed apps.
 @MainActor
 struct AgentMark: View {
     let agent: String
@@ -13,9 +13,14 @@ struct AgentMark: View {
                 Image(nsImage: artwork)
                     .resizable()
                     .interpolation(.high)
-                    .aspectRatio(contentMode: .fill)
+                    .aspectRatio(contentMode: .fit)
             } else {
-                Circle().fill(Weave.agent(agent))
+                ZStack {
+                    Circle().fill(Weave.agent(agent))
+                    Text(String(AgentAppCatalog.name(agent).prefix(1)))
+                        .font(.system(size: size * 0.46, weight: .semibold))
+                        .foregroundStyle(.white)
+                }
             }
         }
         .frame(width: size, height: size)
@@ -31,23 +36,29 @@ struct AgentMark: View {
 @MainActor
 private enum AgentArtwork {
     private static var cache: [String: NSImage] = [:]
+    private static let resources = [
+        "claude": "agent-claude",
+        "claude-desktop": "agent-claude-desktop",
+        "codex": "agent-codex",
+        "cursor": "agent-cursor",
+        "dsh": "agent-dsh",
+        "antigravity": "agent-antigravity",
+        "gemini": "agent-gemini",
+        "grokbuild": "agent-grok",
+        "opencode": "agent-opencode",
+        "openclaw": "agent-openclaw",
+        "hermes": "agent-hermes",
+        "kimi": "agent-kimi",
+        "mcode": "agent-mcode",
+        "copilot": "agent-copilot",
+        "zcode": "agent-zcode"
+    ]
 
     static func image(for agent: String) -> NSImage? {
         if let cached = cache[agent] { return cached }
-        if agent == "claude", let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.anthropic.claudefordesktop") {
-            let image = NSWorkspace.shared.icon(forFile: app.path)
-            cache[agent] = image
-            return image
-        }
-        let path: String
-        switch agent {
-        case "dsh": path = "/Applications/DeepSeek Harness.app/Contents/Resources/icon.png"
-        case "cursor": path = "/Applications/Cursor.app/Contents/Resources/Cursor.icns"
-        case "antigravity": path = "/Applications/Antigravity.app/Contents/Resources/icon.icns"
-        case "codex": path = "/Applications/ChatGPT.app/Contents/Resources/icon-codex-light.png"
-        default: return nil
-        }
-        guard let image = NSImage(contentsOfFile: path) else { return nil }
+        guard let name = resources[agent],
+              let url = Bundle.appResources.url(forResource: name, withExtension: "png"),
+              let image = NSImage(contentsOf: url) else { return nil }
         cache[agent] = image
         return image
     }

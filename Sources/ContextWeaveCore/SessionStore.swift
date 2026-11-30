@@ -54,6 +54,22 @@ public struct StoreStats: Sendable, Equatable {
     }
 }
 
+/// Volume already stored from local transcripts. This is not a provider bill.
+public struct AgentUsageRecord: Sendable, Equatable, Identifiable {
+    public var agent: String
+    public var sessions: Int
+    public var messages: Int
+    public var characters: Int
+    public var id: String { agent }
+
+    public init(agent: String, sessions: Int, messages: Int, characters: Int) {
+        self.agent = agent
+        self.sessions = sessions
+        self.messages = messages
+        self.characters = characters
+    }
+}
+
 struct FileCursor: Equatable {
     var inode: String
     var parserVersion: String
@@ -584,6 +600,19 @@ final class SessionStore {
             return total + size.int64Value
         }
         return StoreStats(sessions: sessions, messages: messages, databaseBytes: bytes)
+    }
+
+    func usageByAgent() throws -> [AgentUsageRecord] {
+        let sessionRows = try rows("SELECT agent, COUNT(*), COALESCE(SUM(message_count), 0) FROM sessions WHERE archived_at IS NULL GROUP BY agent")
+        let characterRows = try rows("SELECT m.agent, COALESCE(SUM(LENGTH(m.content)), 0) FROM messages m JOIN sessions s ON s.agent = m.agent AND s.external_id = m.external_id WHERE s.archived_at IS NULL GROUP BY m.agent")
+        let characters = Dictionary(uniqueKeysWithValues: characterRows.compactMap { row -> (String, Int)? in
+            guard let agent = row[0] else { return nil }
+            return (agent, Int(row[1] ?? "") ?? 0)
+        })
+        return sessionRows.compactMap { row in
+            guard let agent = row[0], !agent.isEmpty else { return nil }
+            return AgentUsageRecord(agent: agent, sessions: Int(row[1] ?? "") ?? 0, messages: Int(row[2] ?? "") ?? 0, characters: characters[agent] ?? 0)
+        }.sorted { $0.agent < $1.agent }
     }
     @discardableResult
     func log(_ entry: ProgressEntry) throws -> ProgressEntry {

@@ -74,6 +74,23 @@ final class SettingsTests: XCTestCase {
 
         let legacy = try JSONDecoder().decode(AppSettings.self, from: Data(#"{"appearance": "light"}"#.utf8))
         XCTAssertEqual(legacy.appearance, .light)
+        XCTAssertTrue(legacy.disabledAgents.isEmpty)
+        XCTAssertEqual(legacy.language, .system)
+        XCTAssertTrue(legacy.agentShown("claude"))
+        let english = try JSONDecoder().decode(AppSettings.self, from: Data(#"{"language":"en"}"#.utf8))
+        XCTAssertEqual(english.language, .english)
+        let unknownLanguage = try JSONDecoder().decode(AppSettings.self, from: Data(#"{"language":"fr"}"#.utf8))
+        XCTAssertEqual(unknownLanguage.language, .system)
+
+        var hidden = AppSettings(disabledAgents: ["cursor"], hiddenAgents: ["dsh"])
+        XCTAssertFalse(hidden.agentEnabled("cursor"))
+        XCTAssertFalse(hidden.agentEnabled("dsh"))
+        XCTAssertFalse(hidden.agentShown("dsh"))
+        XCTAssertFalse(hidden.agentShown("cursor"))
+        let encoded = try JSONEncoder().encode(hidden)
+        hidden = try JSONDecoder().decode(AppSettings.self, from: encoded)
+        XCTAssertEqual(hidden.disabledAgents, ["cursor"])
+        XCTAssertEqual(hidden.hiddenAgents, ["dsh"])
     }
 
     func testSettingsFileRoundTripAndPermissions() throws {
