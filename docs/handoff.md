@@ -2,6 +2,8 @@
 
 ContextWeave captures local sessions and provides one shared MCP service executable for Codex, DeepSeek Harness, Cursor, Antigravity, and Claude Code. It transfers project context into a new agent session. It does not convert native session files or resume another agent's internal execution state.
 
+> New to ContextWeave? Start with the [5-minute quickstart](quickstart.md), then return here for the full tool and privacy reference.
+
 ## Build and connect
 
 Requires macOS 13+ and Swift 6 for source builds. ContextWeave includes a Zstandard decoder for DeepSeek Harness logs. No model API, Node runtime, or remote service is required by ContextWeave.

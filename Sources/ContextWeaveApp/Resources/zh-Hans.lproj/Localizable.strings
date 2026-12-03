@@ -262,3 +262,8 @@
 "settings.agents.memoryThresholdHint" = "适用于所有已开启自动记忆的会话。用户与助手正文合计，工具日志不计数；达到门槛后提取，不足时继续积累。手动提取不受限制，失败任务按退避时间重试。";
 "memory.coverage.auto.accumulating" = "自动更新已开启，正在积累新正文";
 "memory.update.accumulation" = "已积累 %d / %d 条新正文";
+"settings.section.notifications" = "通知";
+"settings.notifications.intro" = "控制会话运行完成和等待批准时的提醒。";
+"settings.notifications.enable" = "显示通知";
+"settings.notifications.enableHint" = "当 Agent 完成运行或等待批准时发送通知。";
+"settings.notifications.systemHint" = "ContextWeave 通过 macOS 通知中心发送提醒。系统级权限请在系统设置中管理。";

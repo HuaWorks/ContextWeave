@@ -23,6 +23,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
     /// Agent defaults; individual session overrides live with the session database.
     public var memoryAutoUpdateAgents: Set<String>
     public var memoryAutoUpdateMessageThreshold: Int
+    /// GUI-only preference; the MCP helper ignores it.
+    public var notificationsEnabled: Bool
 
     public static let defaultMemoryMessageThreshold = 20
     public static let memoryMessageThresholdChoices = [10, 20, 40]
@@ -42,7 +44,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
         appearance: AppearancePreference = .system,
         memoryModel: MemoryModelConfiguration = MemoryModelConfiguration(),
         memoryAutoUpdateAgents: Set<String> = [],
-        memoryAutoUpdateMessageThreshold: Int = AppSettings.defaultMemoryMessageThreshold
+        memoryAutoUpdateMessageThreshold: Int = AppSettings.defaultMemoryMessageThreshold,
+        notificationsEnabled: Bool = true
     ) {
         self.codexSessionsPath = codexSessionsPath
         self.dshSessionsPath = dshSessionsPath
@@ -56,10 +59,11 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.memoryModel = memoryModel
         self.memoryAutoUpdateAgents = memoryAutoUpdateAgents
         self.memoryAutoUpdateMessageThreshold = Self.memoryMessageThresholdChoices.contains(memoryAutoUpdateMessageThreshold) ? memoryAutoUpdateMessageThreshold : Self.defaultMemoryMessageThreshold
+        self.notificationsEnabled = notificationsEnabled
     }
 
     private enum CodingKeys: String, CodingKey {
-        case claudeProjectsPath, codexSessionsPath, dshSessionsPath, cursorUserPath, antigravityPath, databasePath, watchAutomatically, scanIntervalSeconds, appearance, memoryModel, memoryAutoUpdateAgents, memoryAutoUpdateMessageThreshold
+        case claudeProjectsPath, codexSessionsPath, dshSessionsPath, cursorUserPath, antigravityPath, databasePath, watchAutomatically, scanIntervalSeconds, appearance, memoryModel, memoryAutoUpdateAgents, memoryAutoUpdateMessageThreshold, notificationsEnabled
     }
 
     /// Missing or unknown keys fall back to defaults so older files stay readable.
@@ -80,6 +84,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         let threshold = try container.decodeIfPresent(Int.self, forKey: .memoryAutoUpdateMessageThreshold) ?? Self.defaultMemoryMessageThreshold
         memoryAutoUpdateMessageThreshold = Self.memoryMessageThresholdChoices.contains(threshold) ? threshold : Self.defaultMemoryMessageThreshold
         memoryModel = try container.decodeIfPresent(MemoryModelConfiguration.self, forKey: .memoryModel) ?? MemoryModelConfiguration()
+        notificationsEnabled = try container.decodeIfPresent(Bool.self, forKey: .notificationsEnabled) ?? true
     }
 
     public var hasCustomPaths: Bool {

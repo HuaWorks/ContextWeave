@@ -56,6 +56,7 @@ final class HandoffModel: ObservableObject {
         appliedMemoryAgents = settings.settings.memoryAutoUpdateAgents
         appliedMemoryThreshold = settings.settings.memoryAutoUpdateMessageThreshold
         settingsStore = settings
+        RunNotifier.shared.setEnabled(settings.settings.notificationsEnabled)
         configuration = settings.settings.captureConfiguration()
         appliedWatchAutomatically = settings.settings.watchAutomatically
         appliedScanIntervalSeconds = settings.settings.scanIntervalSeconds
@@ -86,6 +87,7 @@ final class HandoffModel: ObservableObject {
 
     /// Applies path/cadence changes made in Settings.
     func apply(_ newSettings: AppSettings) {
+        RunNotifier.shared.setEnabled(newSettings.notificationsEnabled)
         let newConfiguration = newSettings.captureConfiguration()
         let memoryPolicyChanged = appliedModel != newSettings.memoryModel
             || appliedMemoryAgents != newSettings.memoryAutoUpdateAgents

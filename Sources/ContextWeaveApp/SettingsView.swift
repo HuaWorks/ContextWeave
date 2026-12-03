@@ -32,6 +32,7 @@ struct SettingsView: View {
                     switch selection ?? .agents {
                     case .agents: AgentsSettingsView()
                     case .capture: CaptureSettingsView()
+                    case .notifications: NotificationsSettingsView()
                     case .memoryModel: MemoryModelSettingsView()
                     case .appearance: AppearanceSettingsView()
                     case .about: AboutSettingsView()
@@ -47,7 +48,7 @@ struct SettingsView: View {
     }
 
     private enum Panel: String, CaseIterable, Identifiable {
-        case agents, capture, memoryModel, appearance, about
+        case agents, capture, notifications, memoryModel, appearance, about
 
         var id: String { rawValue }
 
@@ -55,6 +56,7 @@ struct SettingsView: View {
             switch self {
             case .agents: String(localized: "settings.section.agents", bundle: .appResources)
             case .capture: String(localized: "settings.section.capture", bundle: .appResources)
+            case .notifications: String(localized: "settings.section.notifications", bundle: .appResources)
             case .memoryModel: String(localized: "settings.section.memoryModel", bundle: .appResources)
             case .appearance: String(localized: "settings.section.appearance", bundle: .appResources)
             case .about: String(localized: "settings.section.about", bundle: .appResources)
@@ -65,6 +67,7 @@ struct SettingsView: View {
             switch self {
             case .agents: "point.3.connected.trianglepath.dotted"
             case .capture: "arrow.triangle.2.circlepath"
+            case .notifications: "bell"
             case .memoryModel: "brain.head.profile"
             case .appearance: "circle.lefthalf.filled"
             case .about: "info.circle"
@@ -643,6 +646,42 @@ private struct CaptureSettingsView: View {
     }
 }
 
+
+// MARK: - Notifications
+
+private struct NotificationsSettingsView: View {
+    @EnvironmentObject private var store: SettingsStore
+
+    var body: some View {
+        SettingsPage(
+            title: String(localized: "settings.section.notifications", bundle: .appResources),
+            subtitle: String(localized: "settings.notifications.intro", bundle: .appResources)
+        ) {
+            GroupBox {
+                VStack(alignment: .leading, spacing: 12) {
+                    Toggle(isOn: Binding(
+                        get: { store.settings.notificationsEnabled },
+                        set: { value in store.update { $0.notificationsEnabled = value } }
+                    )) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("settings.notifications.enable", bundle: .appResources)
+                            Text("settings.notifications.enableHint", bundle: .appResources)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    Divider()
+                    Text("settings.notifications.systemHint", bundle: .appResources)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(8)
+            }
+        }
+    }
+}
 
 // MARK: - Appearance
 

@@ -262,3 +262,8 @@
 "settings.agents.memoryThresholdHint" = "Applies to sessions with automatic memory enabled. Counts new user and assistant text, excluding tool logs. Extracts at the threshold; smaller updates accumulate. Manual extraction is immediate. Failed jobs retry with backoff.";
 "memory.coverage.auto.accumulating" = "Automatic updates enabled; accumulating new dialogue";
 "memory.update.accumulation" = "Accumulated %d / %d new dialogue messages";
+"settings.section.notifications" = "Notifications";
+"settings.notifications.intro" = "Control alerts for run completion and approvals.";
+"settings.notifications.enable" = "Show notifications";
+"settings.notifications.enableHint" = "Notify when an agent finishes a run or needs approval.";
+"settings.notifications.systemHint" = "ContextWeave posts through macOS Notification Center. System-level permissions are managed in System Settings.";

@@ -56,13 +56,18 @@ final class SettingsTests: XCTestCase {
             databasePath: "/c.sqlite",
             watchAutomatically: false,
             scanIntervalSeconds: 900,
-            appearance: .dark
+            appearance: .dark,
+            notificationsEnabled: false
         )
         let data = try JSONEncoder().encode(settings)
         XCTAssertEqual(try JSONDecoder().decode(AppSettings.self, from: data), settings)
 
         let empty = try JSONDecoder().decode(AppSettings.self, from: Data("{}".utf8))
         XCTAssertEqual(empty, AppSettings())
+        XCTAssertTrue(empty.notificationsEnabled)
+
+        let notificationsOff = try JSONDecoder().decode(AppSettings.self, from: Data(#"{"notificationsEnabled": false}"#.utf8))
+        XCTAssertFalse(notificationsOff.notificationsEnabled)
 
         let invalid = try JSONDecoder().decode(
             AppSettings.self,
