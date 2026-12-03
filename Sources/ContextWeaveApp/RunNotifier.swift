@@ -6,16 +6,43 @@ import ContextWeaveCore
 final class RunNotifier: NSObject, UNUserNotificationCenterDelegate, @unchecked Sendable {
     static let shared = RunNotifier()
     var onOpen: (@Sendable (String, String) -> Void)?
+    private let lock = NSLock()
+    private var enabled = true
+
+    var isEnabled: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return enabled
+    }
+
+    /// Called at launch and whenever the Settings toggle changes.
+    func setEnabled(_ value: Bool) {
+        lock.lock()
+        let changed = enabled != value
+        enabled = value
+        lock.unlock()
+        let center = UNUserNotificationCenter.current()
+        center.delegate = self
+        if value {
+            center.requestAuthorization(options: [.alert, .sound]) { _, _ in }
+        } else if changed {
+            center.removeAllPendingNotificationRequests()
+            center.removeAllDeliveredNotifications()
+        }
+    }
 
     func start() {
         let center = UNUserNotificationCenter.current()
         center.delegate = self
+        guard isEnabled else { return }
         center.requestAuthorization(options: [.alert, .sound]) { _, _ in }
     }
 
     func deliver(title: String, subtitle: String? = nil, body: String, session: SessionID? = nil) {
+        guard isEnabled else { return }
         let center = UNUserNotificationCenter.current()
         center.getNotificationSettings { settings in
+            guard self.isEnabled else { return }
             let alertsEnabled = settings.alertSetting == .enabled
             switch settings.authorizationStatus {
             case .authorized, .provisional, .ephemeral:
@@ -36,7 +63,7 @@ final class RunNotifier: NSObject, UNUserNotificationCenterDelegate, @unchecked 
     }
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
-        [.banner, .list, .sound]
+        isEnabled ? [.banner, .list, .sound] : []
     }
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
