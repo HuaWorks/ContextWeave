@@ -20,7 +20,56 @@ struct AntigravityConversationMetadata: Sendable {
     var isArchived: Bool
 }
 
+public struct CodexProjectCatalog: Sendable {
+    public var names: [String: String] = [:]
+    public var projectlessThreads: Set<String> = []
+    public var memberships: [String: String] = [:]
+    public init() {}
+}
+
 enum AgentIdentityCatalog {
+    static func codexProjects(home: URL) -> CodexProjectCatalog {
+        var result = CodexProjectCatalog()
+        var migratedIDs: [String: String] = [:]
+        if let state = json(home.appendingPathComponent(".codex-global-state.json")) as? [String: Any] {
+            result.projectlessThreads = Set(state["projectless-thread-ids"] as? [String] ?? [])
+            let mappings = state["app-server-project-id-by-legacy-project-id-by-host"] as? [String: [String: String]]
+            migratedIDs = mappings?["local:" + home.path] ?? [:]
+            for (id, project) in state["local-projects"] as? [String: [String: Any]] ?? [:] {
+                result.names[id] = project["name"] as? String
+            }
+            for (id, assignment) in state["thread-project-assignments"] as? [String: [String: Any]] ?? [:] {
+                result.memberships[id] = assignment["projectId"] as? String
+            }
+        }
+        guard let url = latestStateDatabase(in: home) else { return result }
+        var db: OpaquePointer?
+        defer { sqlite3_close(db) }
+        guard sqlite3_open_v2(url.path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else { return result }
+        var query: OpaquePointer?
+        let sql = "SELECT p.id, p.name, t.id FROM projects p LEFT JOIN threads t ON t.project_id=p.id"
+        guard sqlite3_prepare_v2(db, sql, -1, &query, nil) == SQLITE_OK, let query else { return result }
+        defer { sqlite3_finalize(query) }
+        var current = CodexProjectCatalog()
+        current.projectlessThreads = result.projectlessThreads
+        while true {
+            switch sqlite3_step(query) {
+            case SQLITE_ROW:
+                guard let id = column(query, 0), let name = column(query, 1) else { continue }
+                current.names[id] = name
+                if let thread = column(query, 2) { current.memberships[thread] = id }
+            case SQLITE_DONE:
+                if current.names.isEmpty { return result }
+                for (thread, legacyID) in result.memberships where current.memberships[thread] == nil {
+                    let id = migratedIDs[legacyID] ?? legacyID
+                    if current.names[id] != nil { current.memberships[thread] = id }
+                }
+                return current
+            default: return result
+            }
+        }
+    }
+
     static func identities(agent: String, root: URL) throws -> [AgentSessionIdentity] {
         switch agent {
         case "codex": return codex(root: root)

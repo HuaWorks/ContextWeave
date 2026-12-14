@@ -76,7 +76,7 @@ enum TranscriptBuilder {
             case .call:
                 entries.append(.tool(ToolActivity(
                     id: message.id,
-                    name: parsed.name ?? String(localized: "handoff.role.tool", bundle: .appResources),
+                    name: parsed.name ?? AppLanguage.text("handoff.role.tool"),
                     callID: parsed.callID,
                     input: parsed.input,
                     output: nil,
@@ -102,7 +102,7 @@ enum TranscriptBuilder {
                 } else {
                     entries.append(.tool(ToolActivity(
                         id: message.id,
-                        name: parsed.name ?? String(localized: "handoff.role.tool", bundle: .appResources),
+                        name: parsed.name ?? AppLanguage.text("handoff.role.tool"),
                         callID: parsed.callID,
                         input: nil,
                         output: parsed.output,
@@ -115,7 +115,7 @@ enum TranscriptBuilder {
             case .combined, .unknown:
                 entries.append(.tool(ToolActivity(
                     id: message.id,
-                    name: parsed.name ?? String(localized: "handoff.role.tool", bundle: .appResources),
+                    name: parsed.name ?? AppLanguage.text("handoff.role.tool"),
                     callID: parsed.callID,
                     input: parsed.input,
                     output: parsed.output,
@@ -270,10 +270,10 @@ struct MessageCard: View {
 
     private var roleTitle: String {
         switch message.role {
-        case .user: String(localized: "handoff.role.user", bundle: .appResources)
-        case .assistant: String(localized: "handoff.role.assistant", bundle: .appResources)
-        case .tool: String(localized: "handoff.role.tool", bundle: .appResources)
-        case .system: String(localized: "handoff.role.system", bundle: .appResources)
+        case .user: AppLanguage.text("handoff.role.user")
+        case .assistant: AppLanguage.text("handoff.role.assistant")
+        case .tool: AppLanguage.text("handoff.role.tool")
+        case .system: AppLanguage.text("handoff.role.system")
         }
     }
 }
@@ -314,8 +314,8 @@ struct ToolCallCard: View {
                 header
             }
             .buttonStyle(.plain)
-            .help(Text(isExpanded ? "handoff.tool.collapse" : "handoff.tool.expand", bundle: .appResources))
-            .accessibilityLabel(Text(isExpanded ? "handoff.tool.collapse" : "handoff.tool.expand", bundle: .appResources))
+            .help(Text(AppLanguage.text(isExpanded ? "handoff.tool.collapse" : "handoff.tool.expand")))
+            .accessibilityLabel(Text(AppLanguage.text(isExpanded ? "handoff.tool.collapse" : "handoff.tool.expand")))
 
             if isExpanded {
                 Divider().overlay(Weave.line).padding(.vertical, 10)
@@ -371,17 +371,17 @@ struct ToolCallCard: View {
     @ViewBuilder private var details: some View {
         VStack(alignment: .leading, spacing: 12) {
             if let input = activity.input, !input.isEmpty {
-                section(title: String(localized: "handoff.tool.input", bundle: .appResources), text: input)
+                section(title: AppLanguage.text("handoff.tool.input"), text: input)
             }
             if let output = activity.output, !output.isEmpty {
-                section(title: String(localized: "handoff.tool.output", bundle: .appResources), text: output)
+                section(title: AppLanguage.text("handoff.tool.output"), text: output)
             } else if status == .running {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
-                    Text("handoff.tool.waiting", bundle: .appResources).font(.caption).foregroundStyle(Weave.muted)
+                    Text(AppLanguage.text("handoff.tool.waiting")).font(.caption).foregroundStyle(Weave.muted)
                 }
             } else {
-                Text("handoff.tool.noOutput", bundle: .appResources)
+                Text(AppLanguage.text("handoff.tool.noOutput"))
                     .font(.caption)
                     .foregroundStyle(Weave.muted)
             }
@@ -433,10 +433,10 @@ struct ToolCallCard: View {
 
     private var statusTitle: String {
         switch status {
-        case .running: String(localized: "handoff.tool.running", bundle: .appResources)
-        case .completed: String(localized: "handoff.tool.completed", bundle: .appResources)
-        case .failed: String(localized: "handoff.tool.failed", bundle: .appResources)
-        case .pending: String(localized: "handoff.tool.pending", bundle: .appResources)
+        case .running: AppLanguage.text("handoff.tool.running")
+        case .completed: AppLanguage.text("handoff.tool.completed")
+        case .failed: AppLanguage.text("handoff.tool.failed")
+        case .pending: AppLanguage.text("handoff.tool.pending")
         }
     }
 
@@ -600,7 +600,7 @@ private struct CopyButton: View {
         }
         .buttonStyle(.plain)
         .foregroundStyle(Weave.muted)
-        .help(Text(copied ? "handoff.copied" : "handoff.code.copy", bundle: .appResources))
-        .accessibilityLabel(Text(copied ? "handoff.copied" : "handoff.code.copy", bundle: .appResources))
+        .help(Text(AppLanguage.text(copied ? "handoff.copied" : "handoff.code.copy")))
+        .accessibilityLabel(Text(AppLanguage.text(copied ? "handoff.copied" : "handoff.code.copy")))
     }
 }
