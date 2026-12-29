@@ -63,69 +63,11 @@ enum TranscriptEntry: Identifiable {
 
 enum TranscriptBuilder {
     static func entries(from messages: [SessionMessage]) -> [TranscriptEntry] {
-        var entries: [TranscriptEntry] = []
-        var pending: [Int] = []
-
-        for message in messages {
-            guard message.role == .tool, let parsed = ToolMessageParser.parse(message.content) else {
-                entries.append(.message(message))
-                continue
-            }
-
-            switch parsed.kind {
-            case .call:
-                entries.append(.tool(ToolActivity(
-                    id: message.id,
-                    name: parsed.name ?? AppLanguage.text("handoff.role.tool"),
-                    callID: parsed.callID,
-                    input: parsed.input,
-                    output: nil,
-                    didFinish: false,
-                    timestampMilliseconds: message.timestampMilliseconds,
-                    resultTimestampMilliseconds: nil
-                )))
-                pending.append(entries.count - 1)
-
-            case .result:
-                let index = pending.last { candidate in
-                    guard case .tool(let activity) = entries[candidate] else { return false }
-                    guard activity.output == nil else { return false }
-                    if let callID = parsed.callID, let pendingID = activity.callID { return callID == pendingID }
-                    return true
-                }
-                if let index, case .tool(var activity) = entries[index] {
-                    activity.output = parsed.output
-                    activity.didFinish = true
-                    activity.resultTimestampMilliseconds = message.timestampMilliseconds
-                    entries[index] = .tool(activity)
-                    pending.removeAll { $0 == index }
-                } else {
-                    entries.append(.tool(ToolActivity(
-                        id: message.id,
-                        name: parsed.name ?? AppLanguage.text("handoff.role.tool"),
-                        callID: parsed.callID,
-                        input: nil,
-                        output: parsed.output,
-                        didFinish: true,
-                        timestampMilliseconds: message.timestampMilliseconds,
-                        resultTimestampMilliseconds: message.timestampMilliseconds
-                    )))
-                }
-
-            case .combined, .unknown:
-                entries.append(.tool(ToolActivity(
-                    id: message.id,
-                    name: parsed.name ?? AppLanguage.text("handoff.role.tool"),
-                    callID: parsed.callID,
-                    input: parsed.input,
-                    output: parsed.output,
-                    didFinish: parsed.output != nil,
-                    timestampMilliseconds: message.timestampMilliseconds,
-                    resultTimestampMilliseconds: parsed.output == nil ? nil : message.timestampMilliseconds
-                )))
-            }
-        }
-        return entries
+        // Tool calls and results stay in storage and in MCP handoff context,
+        // but are not part of the user-facing conversation history.
+        messages
+            .filter { $0.role != .tool }
+            .map { .message($0) }
     }
 }
 
@@ -484,23 +426,14 @@ private struct MessageBody: View {
     let text: String
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
             ForEach(MessageMarkup.segments(text)) { segment in
                 if let language = segment.language {
                     CodeBlock(code: segment.text, language: language)
-                } else if let attributed = try? AttributedString(
-                    markdown: segment.text,
-                    options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-                ) {
-                    Text(attributed)
-                        .font(.body)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
                 } else {
-                    Text(segment.text)
-                        .font(.body)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    ForEach(MessageMarkup.blocks(segment.text)) { block in
+                        MessageBlockView(block: block)
+                    }
                 }
             }
         }
@@ -511,6 +444,33 @@ private struct MessageSegment: Identifiable {
     let id: Int
     let text: String
     let language: String?
+}
+
+private struct MessageBlock: Identifiable {
+    enum Kind {
+        case heading(level: Int, text: String)
+        case paragraph(String)
+        case list([ListItem])
+        case quote(String)
+        case table(MarkdownTable)
+        case divider
+    }
+
+    let id: Int
+    let kind: Kind
+}
+
+private struct ListItem: Identifiable {
+    let id: Int
+    let marker: String
+    let text: String
+    let indent: Int
+    let task: Bool?
+}
+
+private struct MarkdownTable {
+    let headers: [String]
+    let rows: [[String]]
 }
 
 private enum MessageMarkup {
@@ -527,7 +487,7 @@ private enum MessageMarkup {
             output.append(MessageSegment(id: output.count, text: joined, language: inCode ? (language.isEmpty ? "code" : language) : nil))
         }
 
-        for line in text.components(separatedBy: "\n") {
+        for line in text.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n") {
             if line.hasPrefix("```") {
                 flush()
                 if inCode {
@@ -546,6 +506,306 @@ private enum MessageMarkup {
             output.append(MessageSegment(id: 0, text: text, language: nil))
         }
         return output
+    }
+
+    static func blocks(_ text: String) -> [MessageBlock] {
+        let lines = text.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
+        var output: [MessageBlock] = []
+
+        func append(_ kind: MessageBlock.Kind) {
+            output.append(MessageBlock(id: output.count, kind: kind))
+        }
+
+        var index = 0
+        while index < lines.count {
+            let line = lines[index]
+            if line.trimmingCharacters(in: .whitespaces).isEmpty {
+                index += 1
+                continue
+            }
+
+            if let heading = heading(line) {
+                append(.heading(level: heading.level, text: heading.text))
+                index += 1
+                continue
+            }
+            if isDivider(line) {
+                append(.divider)
+                index += 1
+                continue
+            }
+            if let _ = quoteContent(line) {
+                var quoted: [String] = []
+                while index < lines.count, let content = quoteContent(lines[index]) {
+                    quoted.append(content)
+                    index += 1
+                }
+                let value = quoted.joined(separator: "\n").trimmingCharacters(in: .newlines)
+                if !value.isEmpty { append(.quote(value)) }
+                continue
+            }
+            if let _ = listItem(line) {
+                var items: [ListItem] = []
+                while index < lines.count {
+                    if let parsed = listItem(lines[index]) {
+                        items.append(ListItem(id: items.count, marker: parsed.marker, text: parsed.text, indent: parsed.indent, task: parsed.task))
+                        index += 1
+                    } else if !lines[index].trimmingCharacters(in: .whitespaces).isEmpty,
+                              let last = items.last,
+                              lines[index].hasPrefix(" ") || lines[index].hasPrefix("\t") {
+                        items[items.count - 1] = ListItem(id: last.id, marker: last.marker, text: last.text + "\n" + lines[index].trimmingCharacters(in: .whitespaces), indent: last.indent, task: last.task)
+                        index += 1
+                    } else {
+                        break
+                    }
+                }
+                append(.list(items))
+                continue
+            }
+            if let table = table(lines, start: index) {
+                append(.table(table.value))
+                index = table.next
+                continue
+            }
+
+            var paragraph: [String] = []
+            while index < lines.count {
+                let current = lines[index]
+                if current.trimmingCharacters(in: .whitespaces).isEmpty { break }
+                if !paragraph.isEmpty && isBlockStart(lines, at: index) { break }
+                paragraph.append(current)
+                index += 1
+            }
+            if paragraph.isEmpty {
+                paragraph.append(line)
+                index += 1
+            }
+            append(.paragraph(paragraph.joined(separator: "\n")))
+        }
+        return output
+    }
+
+    private static func heading(_ line: String) -> (level: Int, text: String)? {
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        let hashes = trimmed.prefix { $0 == "#" }
+        guard !hashes.isEmpty, hashes.count <= 6 else { return nil }
+        let remainder = trimmed.dropFirst(hashes.count)
+        guard remainder.first == " " || remainder.first == "\t" else { return nil }
+        let title = remainder.trimmingCharacters(in: .whitespaces)
+        guard !title.isEmpty else { return nil }
+        return (hashes.count, title)
+    }
+
+    private static func isDivider(_ line: String) -> Bool {
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        guard trimmed.count >= 3, let first = trimmed.first, "-*_".contains(first) else { return false }
+        return trimmed.allSatisfy { $0 == first }
+    }
+
+    private static func quoteContent(_ line: String) -> String? {
+        let trimmed = line.drop(while: { $0 == " " || $0 == "\t" })
+        guard trimmed.first == ">" else { return nil }
+        var content = trimmed.dropFirst()
+        if content.first == " " { content = content.dropFirst() }
+        return String(content)
+    }
+
+    private struct ParsedListItem {
+        let marker: String
+        let text: String
+        let indent: Int
+        let task: Bool?
+    }
+
+    private static func listItem(_ line: String) -> ParsedListItem? {
+        let leading = line.prefix { $0 == " " || $0 == "\t" }
+        let rest = line.dropFirst(leading.count)
+        guard let first = rest.first else { return nil }
+        var marker = ""
+        var content = ""
+        var task: Bool?
+
+        if ["-", "*", "+"].contains(first) {
+            let after = rest.dropFirst()
+            guard after.first == " " || after.first == "\t" else { return nil }
+            marker = "•"
+            content = after.trimmingCharacters(in: .whitespaces)
+        } else if first.isNumber {
+            var cursor = rest.startIndex
+            while cursor < rest.endIndex, rest[cursor].isNumber { cursor = rest.index(after: cursor) }
+            guard cursor > rest.startIndex, cursor < rest.endIndex, (rest[cursor] == "." || rest[cursor] == ")") else { return nil }
+            let punctuation = cursor
+            let after = rest.index(after: cursor)
+            guard after < rest.endIndex, rest[after] == " " || rest[after] == "\t" else { return nil }
+            marker = String(rest[..<rest.index(after: punctuation)])
+            content = rest[after...].trimmingCharacters(in: .whitespaces)
+        } else {
+            return nil
+        }
+
+        if content.hasPrefix("[ ] ") {
+            task = false
+            content = String(content.dropFirst(4))
+        } else if content.hasPrefix("[x] ") || content.hasPrefix("[X] ") {
+            task = true
+            content = String(content.dropFirst(4))
+        }
+        return ParsedListItem(marker: marker, text: content, indent: min(leading.count / 2, 8), task: task)
+    }
+
+    private static func isBlockStart(_ lines: [String], at index: Int) -> Bool {
+        guard index < lines.count else { return false }
+        let line = lines[index]
+        if line.trimmingCharacters(in: .whitespaces).isEmpty { return true }
+        if heading(line) != nil || isDivider(line) || quoteContent(line) != nil || listItem(line) != nil { return true }
+        return table(lines, start: index) != nil
+    }
+
+    private static func table(_ lines: [String], start: Int) -> (value: MarkdownTable, next: Int)? {
+        guard start + 1 < lines.count, lines[start].contains("|"), isTableSeparator(lines[start + 1]) else { return nil }
+        let headers = cells(lines[start])
+        let separators = cells(lines[start + 1])
+        guard !headers.isEmpty, headers.count == separators.count else { return nil }
+
+        var rows: [[String]] = []
+        var index = start + 2
+        while index < lines.count {
+            let line = lines[index]
+            guard !line.trimmingCharacters(in: .whitespaces).isEmpty, line.contains("|") else { break }
+            if heading(line) != nil || isDivider(line) || quoteContent(line) != nil || listItem(line) != nil { break }
+            var row = cells(line)
+            if row.count < headers.count { row += Array(repeating: "", count: headers.count - row.count) }
+            if row.count > headers.count { row = Array(row.prefix(headers.count)) }
+            rows.append(row)
+            index += 1
+        }
+        return (MarkdownTable(headers: headers, rows: rows), index)
+    }
+
+    private static func cells(_ line: String) -> [String] {
+        var value = line.trimmingCharacters(in: .whitespaces)
+        if value.hasPrefix("|") { value.removeFirst() }
+        if value.hasSuffix("|") { value.removeLast() }
+        return value.split(separator: "|", omittingEmptySubsequences: false).map {
+            String($0).trimmingCharacters(in: .whitespaces)
+        }
+    }
+
+    private static func isTableSeparator(_ line: String) -> Bool {
+        let values = cells(line)
+        guard !values.isEmpty else { return false }
+        return values.allSatisfy { cell in
+            let compact = cell.replacingOccurrences(of: " ", with: "")
+            guard !compact.isEmpty else { return false }
+            let core = compact.trimmingCharacters(in: CharacterSet(charactersIn: ":"))
+            return core.count >= 3 && core.allSatisfy { $0 == "-" }
+        }
+    }
+}
+
+private struct MarkdownInlineText: View {
+    let text: String
+    var font: Font = .body
+
+    var body: some View {
+        if let attributed = try? AttributedString(
+            markdown: text,
+            options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        ) {
+            Text(attributed)
+                .font(font)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            Text(text)
+                .font(font)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
+private struct MessageBlockView: View {
+    let block: MessageBlock
+
+    var body: some View {
+        switch block.kind {
+        case .heading(let level, let text):
+            MarkdownInlineText(text: text, font: headingFont(level))
+                .padding(.top, level <= 2 ? 4 : 2)
+        case .paragraph(let text):
+            MarkdownInlineText(text: text)
+        case .list(let items):
+            VStack(alignment: .leading, spacing: 5) {
+                ForEach(items) { item in
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        if let task = item.task {
+                            Image(systemName: task ? "checkmark.square.fill" : "square")
+                                .font(.body)
+                                .foregroundStyle(task ? Weave.thread : Weave.muted)
+                        } else {
+                            Text(item.marker)
+                                .font(.body.monospacedDigit())
+                                .foregroundStyle(Weave.muted)
+                                .frame(minWidth: 18, alignment: .trailing)
+                        }
+                        MarkdownInlineText(text: item.text)
+                    }
+                    .padding(.leading, CGFloat(item.indent) * 14)
+                }
+            }
+        case .quote(let text):
+            MarkdownInlineText(text: text)
+                .foregroundStyle(Weave.muted)
+                .padding(.leading, 12)
+                .padding(.vertical, 2)
+                .overlay(alignment: .leading) {
+                    RoundedRectangle(cornerRadius: 2)
+                        .fill(Weave.thread.opacity(0.5))
+                        .frame(width: 3)
+                }
+        case .table(let table):
+            MarkdownTableView(table: table)
+        case .divider:
+            Divider().overlay(Weave.line).padding(.vertical, 2)
+        }
+    }
+
+    private func headingFont(_ level: Int) -> Font {
+        switch level {
+        case 1: .system(size: 22, weight: .bold)
+        case 2: .system(size: 19, weight: .bold)
+        case 3: .system(size: 17, weight: .semibold)
+        case 4: .system(size: 15, weight: .semibold)
+        default: .system(size: 14, weight: .semibold)
+        }
+    }
+}
+
+private struct MarkdownTableView: View {
+    let table: MarkdownTable
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 7) {
+                GridRow {
+                    ForEach(table.headers.indices, id: \.self) { index in
+                        MarkdownInlineText(text: table.headers[index], font: .caption.weight(.semibold))
+                    }
+                }
+                ForEach(table.rows.indices, id: \.self) { rowIndex in
+                    GridRow {
+                        ForEach(table.rows[rowIndex].indices, id: \.self) { index in
+                            MarkdownInlineText(text: table.rows[rowIndex][index], font: .callout)
+                        }
+                    }
+                }
+            }
+            .padding(10)
+        }
+        .background(Weave.canvas.opacity(0.5))
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Weave.line))
     }
 }
 

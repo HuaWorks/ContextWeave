@@ -482,6 +482,148 @@ final class SessionStore {
             return AgentUsageRecord(agent: agent, sessions: Int(row[1] ?? "") ?? 0, messages: Int(row[2] ?? "") ?? 0, characters: characters[agent] ?? 0)
         }.sorted { $0.agent < $1.agent }
     }
+
+    /// Captured usage for one agent, bucketed by local day and rolled up to the selected
+    /// day/month/year window. Archived sessions are excluded, matching `usageByAgent`.
+    func usageTrend(
+        agent: String,
+        granularity: UsageGranularity,
+        now: Date = Date(),
+        calendar: Calendar = .current
+    ) throws -> [AgentUsagePoint] {
+        trendPoints(
+            daily: try dailyUsage(agent: agent),
+            granularity: granularity,
+            now: now,
+            calendar: calendar
+        )
+    }
+
+    /// Computes all three chart windows from one database read.
+    func usageTrends(
+        agent: String,
+        now: Date = Date(),
+        calendar: Calendar = .current
+    ) throws -> AgentUsageTrends {
+        let daily = try dailyUsage(agent: agent)
+        return AgentUsageTrends(
+            day: trendPoints(daily: daily, granularity: .day, now: now, calendar: calendar),
+            month: trendPoints(daily: daily, granularity: .month, now: now, calendar: calendar),
+            year: trendPoints(daily: daily, granularity: .year, now: now, calendar: calendar)
+        )
+    }
+
+    private func dailyUsage(agent: String) throws -> [String: (sessions: Int, messages: Int, characters: Int)] {
+        let sessionRows = try rows(
+            """
+            SELECT strftime('%Y-%m-%d', activity / 1000, 'unixepoch', 'localtime') AS day, COUNT(*)
+            FROM sessions
+            WHERE agent = ? AND archived_at IS NULL AND activity > 0
+            GROUP BY day
+            """,
+            [agent]
+        )
+        let messageRows = try rows(
+            """
+            SELECT strftime('%Y-%m-%d', COALESCE(m.timestamp, s.activity) / 1000, 'unixepoch', 'localtime') AS day,
+                   COUNT(*), COALESCE(SUM(LENGTH(m.content)), 0)
+            FROM messages m
+            JOIN sessions s ON s.agent = m.agent AND s.external_id = m.external_id
+            WHERE m.agent = ? AND s.archived_at IS NULL
+              AND COALESCE(m.timestamp, s.activity) > 0
+            GROUP BY day
+            """,
+            [agent]
+        )
+
+        var daily: [String: (sessions: Int, messages: Int, characters: Int)] = [:]
+        for row in sessionRows {
+            guard let day = row[0], !day.isEmpty else { continue }
+            var current = daily[day] ?? (0, 0, 0)
+            current.sessions += Int(row[1] ?? "") ?? 0
+            daily[day] = current
+        }
+        for row in messageRows {
+            guard let day = row[0], !day.isEmpty else { continue }
+            var current = daily[day] ?? (0, 0, 0)
+            current.messages += Int(row[1] ?? "") ?? 0
+            current.characters += Int(row[2] ?? "") ?? 0
+            daily[day] = current
+        }
+        return daily
+    }
+
+    private func trendPoints(
+        daily: [String: (sessions: Int, messages: Int, characters: Int)],
+        granularity: UsageGranularity,
+        now: Date,
+        calendar: Calendar
+    ) -> [AgentUsagePoint] {
+        var buckets: [String: (sessions: Int, messages: Int, characters: Int)] = [:]
+        for (day, value) in daily {
+            let key: String
+            switch granularity {
+            case .day: key = day
+            case .month: key = String(day.prefix(7))
+            case .year: key = String(day.prefix(4))
+            }
+            var current = buckets[key] ?? (0, 0, 0)
+            current.sessions += value.sessions
+            current.messages += value.messages
+            current.characters += value.characters
+            buckets[key] = current
+        }
+
+        return trendBuckets(granularity: granularity, now: now, calendar: calendar).map { item in
+            let value = buckets[item.key] ?? (0, 0, 0)
+            return AgentUsagePoint(
+                bucket: item.date,
+                sessions: value.sessions,
+                messages: value.messages,
+                characters: value.characters
+            )
+        }
+    }
+
+    private func trendBuckets(
+        granularity: UsageGranularity,
+        now: Date,
+        calendar: Calendar
+    ) -> [(key: String, date: Date)] {
+        let offsets = (0..<granularity.pointCount).reversed()
+        switch granularity {
+        case .day:
+            let today = calendar.startOfDay(for: now)
+            return offsets.compactMap { offset in
+                guard let date = calendar.date(byAdding: .day, value: -offset, to: today) else { return nil }
+                let parts = calendar.dateComponents([.year, .month, .day], from: date)
+                return (
+                    String(format: "%04d-%02d-%02d", parts.year ?? 0, parts.month ?? 0, parts.day ?? 0),
+                    date
+                )
+            }
+        case .month:
+            var parts = calendar.dateComponents([.year, .month], from: now)
+            parts.day = 1
+            parts.hour = 0
+            parts.minute = 0
+            parts.second = 0
+            guard let current = calendar.date(from: parts) else { return [] }
+            return offsets.compactMap { offset in
+                guard let date = calendar.date(byAdding: .month, value: -offset, to: current) else { return nil }
+                let value = calendar.dateComponents([.year, .month], from: date)
+                return (String(format: "%04d-%02d", value.year ?? 0, value.month ?? 0), date)
+            }
+        case .year:
+            let currentYear = calendar.component(.year, from: now)
+            return offsets.compactMap { offset in
+                let year = currentYear - offset
+                guard let date = calendar.date(from: DateComponents(year: year, month: 1, day: 1)) else { return nil }
+                return (String(format: "%04d", year), date)
+            }
+        }
+    }
+
     @discardableResult
     func log(_ entry: ProgressEntry) throws -> ProgressEntry {
         try run("BEGIN IMMEDIATE")

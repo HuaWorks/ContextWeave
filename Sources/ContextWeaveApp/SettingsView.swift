@@ -2,6 +2,44 @@ import SwiftUI
 import AppKit
 import ContextWeaveCore
 
+/// Settings are presented as a sheet over the main window instead of a separate window.
+struct SettingsSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var isHoveringClose = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                Text(AppLanguage.text("rail.settings"))
+                    .font(.headline)
+                Spacer(minLength: 12)
+                Button { dismiss() } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(isHoveringClose ? Weave.ink : Weave.muted)
+                        .frame(width: 28, height: 28)
+                        .background(Circle().fill(isHoveringClose ? Weave.sidebar : Weave.card))
+                        .overlay(Circle().strokeBorder(Weave.line, lineWidth: 1))
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .onHover { isHoveringClose = $0 }
+                .keyboardShortcut(.cancelAction)
+                .help(Text(AppLanguage.text("settings.close")))
+                .accessibilityLabel(Text(AppLanguage.text("settings.close")))
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+            Divider()
+            SettingsView()
+        }
+        .frame(width: 820, height: 628)
+        .background(Weave.canvas)
+        .tint(Weave.thread)
+        .foregroundStyle(Weave.ink)
+    }
+}
+
 struct SettingsView: View {
     @EnvironmentObject private var store: SettingsStore
     @EnvironmentObject private var model: HandoffModel

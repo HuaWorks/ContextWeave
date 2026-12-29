@@ -61,6 +61,23 @@ enum AgentAppCatalog {
         apps.map(locate)
     }
 
+    @MainActor private static var installedCache: (ids: Set<String>, timestamp: Date)?
+
+    @MainActor
+    static func installedIDs() -> Set<String> {
+        if let cached = installedCache, Date().timeIntervalSince(cached.timestamp) < 5 {
+            return cached.ids
+        }
+        let ids = Set(snapshot().filter(\.installed).map(\.agent))
+        installedCache = (ids, Date())
+        return ids
+    }
+
+    @MainActor
+    static func invalidateInstalledCache() {
+        installedCache = nil
+    }
+
     static func locate(_ app: AgentAppSpec) -> AgentInstallInfo {
         if let path = findExecutable(app.binaries, extraDirectories: app.extraDirectories) {
             let npm = path.contains("/.nvm/") || path.contains("/node_modules/") || path.contains("/node/")

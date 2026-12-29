@@ -9,6 +9,7 @@ struct AgentConfigurationPage: View {
     @State private var selectedAgent: String?
     @State private var feedback: AgentConfigFeedback?
     @State private var probeGeneration = 0
+    @State private var isHoveringRefresh = false
 
     private static let versionColumn: CGFloat = 86
     private static let toggleColumn: CGFloat = 48
@@ -248,6 +249,7 @@ struct AgentConfigurationPage: View {
         let captures = AgentAppCatalog.spec(item.agent)?.captures == true
         return Binding(
             get: {
+                guard item.installed else { return false }
                 if captures { return store.settings.agentShown(item.agent) }
                 return !store.settings.hiddenAgents.contains(item.agent)
             },
@@ -276,17 +278,36 @@ struct AgentConfigurationPage: View {
     }
 
     private var refreshControl: some View {
-        HStack {
-            Spacer()
-            Button { reload() } label: { Image(systemName: "arrow.clockwise") }
-                .buttonStyle(.borderless)
-                .help(Text(AppLanguage.text("settings.agents.refresh")))
+        Button { reload() } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "arrow.clockwise")
+                    .font(.system(size: 12, weight: .semibold))
+                    .frame(width: 16, height: 16)
+                Text(AppLanguage.text("settings.agents.refresh"))
+                    .font(.caption.weight(.medium))
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .foregroundStyle(isHoveringRefresh ? Weave.thread : Weave.ink)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(isHoveringRefresh ? Weave.card : Color.clear)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
+        .buttonStyle(.plain)
+        .onHover { isHoveringRefresh = $0 }
+        .help(Text(AppLanguage.text("settings.agents.refresh")))
+        .accessibilityLabel(Text(AppLanguage.text("settings.agents.refresh")))
     }
 
     private func reload() {
         probeGeneration += 1
         let generation = probeGeneration
+        AgentAppCatalog.invalidateInstalledCache()
         installs = AgentAppCatalog.snapshot()
         statuses = AgentIntegration.status(codexHome: AppPaths.codexHome, dshHome: AppPaths.dshHome)
             + [
