@@ -8,7 +8,6 @@ The current PNGs come from [LobeHub Icons](https://github.com/lobehub/lobe-icons
 | --- | --- |
 | antigravity | antigravity-color.png |
 | claude | claudecode-color.png |
-| claude-desktop | claude-color.png |
 | codebuddy | codebuddy-color.png |
 | codex | codex-color.png |
 | copilot | copilot-color.png |
