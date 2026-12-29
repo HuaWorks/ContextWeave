@@ -95,7 +95,7 @@ Download the latest **signed macOS DMG** from [Releases](https://github.com/HuaW
 - Apple silicon for the prebuilt DMG; build from source for other Macs
 - No Node runtime, model API key, or remote service is required for capture and handoff
 
-In signed releases, use Check for Updates or enable automatic checks in Settings. Older installations may need a second check after the first upgrade.
+In signed releases from 0.1.4 onward, use Check for Updates or enable automatic checks in Settings. For earlier versions, install the [latest signed DMG](https://github.com/HuaWorks/ContextWeave/releases/latest) manually.
 
 ### Connect your agents
 

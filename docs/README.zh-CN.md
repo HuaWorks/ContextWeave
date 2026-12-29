@@ -95,7 +95,7 @@ GUI 和 MCP helper 共用同一个本地数据库。Agent 通过 stdio 启动 MC
 - 预编译 DMG 面向 Apple 芯片；其他 Mac 请从源码构建
 - 采集和交接不需要 Node、模型 API Key 或远程服务
 
-正式版可在设置中检查更新或开启自动检查。旧版首次升级后，可能需要再检查一次更新才能升到最新版。
+从 0.1.4 正式版起，可在设置中检查更新或开启自动检查。更早版本请手动下载安装[最新版签名 DMG](https://github.com/HuaWorks/ContextWeave/releases/latest)。
 
 ### 接入 Agent
 
