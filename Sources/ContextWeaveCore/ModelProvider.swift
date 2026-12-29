@@ -36,6 +36,13 @@ public struct ModelMapping: Codable, Equatable, Sendable {
     public var trimmedTo: String { to.trimmingCharacters(in: .whitespacesAndNewlines) }
 }
 
+/// Two kinds of provider entries share the same list: user-entered API
+/// profiles and built-in official logins of an agent.
+public enum ModelProviderKind: String, Codable, Sendable {
+    case custom
+    case official
+}
+
 /// A named, reusable model provider profile. Its API key lives in the Keychain,
 /// never in the settings file.
 public struct ModelProvider: Codable, Equatable, Sendable, Identifiable {
@@ -44,19 +51,53 @@ public struct ModelProvider: Codable, Equatable, Sendable, Identifiable {
     public var baseURL: String
     public var format: ModelProviderFormat
     public var modelMappings: [ModelMapping]
+    public var kind: ModelProviderKind
+    /// Agent whose official login this entry represents, when `kind == .official`.
+    public var officialAgent: String?
 
     public init(
         id: String = UUID().uuidString,
         name: String = "",
         baseURL: String = "",
         format: ModelProviderFormat = .anthropic,
-        modelMappings: [ModelMapping] = []
+        modelMappings: [ModelMapping] = [],
+        kind: ModelProviderKind = .custom,
+        officialAgent: String? = nil
     ) {
         self.id = id
         self.name = name
         self.baseURL = baseURL
         self.format = format
         self.modelMappings = modelMappings
+        self.kind = kind
+        self.officialAgent = officialAgent
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, baseURL, format, modelMappings, kind, officialAgent
+    }
+
+    /// Entries saved before official providers existed decode as custom profiles.
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decodeIfPresent(String.self, forKey: .id) ?? UUID().uuidString
+        name = try container.decodeIfPresent(String.self, forKey: .name) ?? ""
+        baseURL = try container.decodeIfPresent(String.self, forKey: .baseURL) ?? ""
+        format = (try container.decodeIfPresent(String.self, forKey: .format)).flatMap(ModelProviderFormat.init(rawValue:)) ?? .anthropic
+        modelMappings = try container.decodeIfPresent([ModelMapping].self, forKey: .modelMappings) ?? []
+        kind = (try container.decodeIfPresent(String.self, forKey: .kind)).flatMap(ModelProviderKind.init(rawValue:)) ?? .custom
+        officialAgent = try container.decodeIfPresent(String.self, forKey: .officialAgent)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(name, forKey: .name)
+        try container.encode(baseURL, forKey: .baseURL)
+        try container.encode(format, forKey: .format)
+        try container.encode(modelMappings, forKey: .modelMappings)
+        try container.encode(kind, forKey: .kind)
+        try container.encodeIfPresent(officialAgent, forKey: .officialAgent)
     }
 
     /// The first mapping's target model is written into agent configs as the

@@ -165,7 +165,7 @@
 "settings.provider.empty" = "还没有模型供应商档案，请先到「模型配置」页添加。";
 "settings.provider.noKey" = "这个供应商还没有保存 API Key，请先到「模型配置」页填写。";
 "settings.models.title" = "模型配置";
-"settings.models.hint" = "管理可复用的模型供应商档案。Agent 页面从这里的档案中选择所用供应商，连接信息会写入对应 Agent 的配置。";
+"settings.models.hint" = "管理模型供应商档案。自定义供应商和官方账户都展示在同一个列表里；官方账户通过「添加供应商」选择添加，并带有官方标记。";
 "settings.models.add" = "添加供应商";
 "settings.models.empty" = "还没有模型供应商档案。点击「添加供应商」创建第一个。";
 "settings.models.name" = "名称";
@@ -201,8 +201,12 @@
 "settings.models.fetchFailed" = "拉取失败：%@";
 "settings.models.fetchNeedsURL" = "请先填写 API 地址和 API Key";
 "settings.models.refreshBalances" = "刷新余额";
-"settings.models.officialQuota" = "官方账户额度";
-"settings.models.officialQuota.hint" = "各 Agent 官方登录账户的订阅额度与用量，来自本机登录凭据。";
+"settings.models.kind" = "类型";
+"settings.models.kind.custom" = "自定义";
+"settings.models.kind.official" = "官方";
+"settings.models.officialAgent" = "官方账户";
+"settings.models.officialDuplicate" = "这个官方账户已经添加过了。";
+"settings.models.officialNone" = "所有官方账户都已添加。";
 "settings.provider.formatAnthropicRequired" = "Claude Code 需要使用 Anthropic 格式的端点，请选择 Anthropic 格式的供应商档案。";
 "settings.provider.formatOpenAIRequired" = "Codex 需要使用 OpenAI 格式（OpenAI Chat 或 OpenAI Responses）的端点。";
 "settings.provider.formatGeminiRequired" = "Gemini CLI 需要使用 Gemini Native 格式的端点。";

@@ -165,7 +165,7 @@
 "settings.provider.empty" = "No model provider profiles yet. Add one on the Models page first.";
 "settings.provider.noKey" = "This provider has no saved API key. Fill it in on the Models page first.";
 "settings.models.title" = "Model providers";
-"settings.models.hint" = "Manage reusable model provider profiles. The Agent page picks a provider from here and writes its connection details into the agent's configuration.";
+"settings.models.hint" = "Manage model provider profiles. Custom providers and official accounts share one list; official accounts carry an Official badge and are added through \"Add provider\".";
 "settings.models.add" = "Add provider";
 "settings.models.empty" = "No model provider profiles yet. Click \"Add provider\" to create the first one.";
 "settings.models.name" = "Name";
@@ -201,8 +201,12 @@
 "settings.models.fetchFailed" = "Fetch failed: %@";
 "settings.models.fetchNeedsURL" = "Fill in the API endpoint and API key first";
 "settings.models.refreshBalances" = "Refresh balances";
-"settings.models.officialQuota" = "Official account quota";
-"settings.models.officialQuota.hint" = "Subscription quota for each agent's official login account, read from local credentials.";
+"settings.models.kind" = "Kind";
+"settings.models.kind.custom" = "Custom";
+"settings.models.kind.official" = "Official";
+"settings.models.officialAgent" = "Official account";
+"settings.models.officialDuplicate" = "That official account is already added.";
+"settings.models.officialNone" = "All official accounts are already added.";
 "settings.provider.formatAnthropicRequired" = "Claude Code needs an Anthropic-format endpoint. Pick a provider profile with the Anthropic format.";
 "settings.provider.formatOpenAIRequired" = "Codex needs an OpenAI-format endpoint (OpenAI Chat or OpenAI Responses).";
 "settings.provider.formatGeminiRequired" = "Gemini CLI needs a Gemini Native-format endpoint.";

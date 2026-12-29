@@ -16,8 +16,14 @@ struct ModelConfigurationPage: View {
     @State private var fetchNote: String?
     @State private var fetchFailed = false
     @State private var balances: [String: ProviderBalance] = [:]
+    @State private var draftKind: ModelProviderKind = .custom
+    @State private var draftOfficialAgent = "claude"
 
     private var providers: [ModelProvider] { store.settings.modelProviders }
+    private var editingIsNew: Bool {
+        guard let editingID else { return false }
+        return !providers.contains { $0.id == editingID }
+    }
 
     var body: some View {
         ScrollView {
@@ -48,7 +54,6 @@ struct ModelConfigurationPage: View {
                 ForEach(providers) { provider in
                     providerCard(provider)
                 }
-                officialQuotaSection
                 if let feedback {
                     Text(feedback.text)
                         .font(.system(.caption, design: .monospaced))
@@ -65,9 +70,56 @@ struct ModelConfigurationPage: View {
 
     private var editor: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(AppLanguage.text(existingKey || providers.contains(where: { $0.id == editingID }) ? "settings.models.edit" : "settings.models.add"))
+            Text(AppLanguage.text(editingIsNew ? "settings.models.add" : "settings.models.edit"))
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(Weave.muted)
+            if editingIsNew {
+                field(AppLanguage.text("settings.models.kind")) {
+                    Picker("", selection: $draftKind) {
+                        Text(AppLanguage.text("settings.models.kind.custom")).tag(ModelProviderKind.custom)
+                        Text(AppLanguage.text("settings.models.kind.official")).tag(ModelProviderKind.official)
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                }
+            }
+            if draftKind == .official && editingIsNew {
+                field(AppLanguage.text("settings.models.officialAgent")) {
+                    if availableOfficialAgents.isEmpty {
+                        Text(AppLanguage.text("settings.models.officialNone"))
+                            .font(.caption)
+                            .foregroundStyle(Weave.muted)
+                    } else {
+                        Picker("", selection: $draftOfficialAgent) {
+                            ForEach(availableOfficialAgents, id: \.self) { agent in
+                                Text(HandoffModel.agentName(agent)).tag(agent)
+                            }
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.menu)
+                    }
+                }
+            } else {
+                customFields
+            }
+            HStack(spacing: 8) {
+                Button(AppLanguage.text("settings.models.save")) { save() }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                Button(AppLanguage.text("settings.models.cancel")) { closeEditor() }
+                    .controlSize(.small)
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Weave.card)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Weave.line))
+    }
+
+    @ViewBuilder
+    private var customFields: some View {
+        Group {
             field(AppLanguage.text("settings.models.name")) {
                 TextField(AppLanguage.text("settings.models.namePlaceholder"), text: $name)
                     .textFieldStyle(.roundedBorder)
@@ -148,22 +200,50 @@ struct ModelConfigurationPage: View {
                     }
                 }
             }
+        }
+    }
+
+    @ViewBuilder
+    private func providerCard(_ provider: ModelProvider) -> some View {
+        if provider.kind == .official {
+            officialProviderCard(provider)
+        } else {
+            customProviderCard(provider)
+        }
+    }
+
+    private func officialProviderCard(_ provider: ModelProvider) -> some View {
+        let agent = provider.officialAgent ?? ""
+        return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                Button(AppLanguage.text("settings.models.save")) { save() }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                Button(AppLanguage.text("settings.models.cancel")) { closeEditor() }
+                if !agent.isEmpty { AgentMark(agent: agent, size: 22) }
+                Text(provider.name)
+                    .font(.body.weight(.semibold))
+                    .lineLimit(1)
+                Text(AppLanguage.text("settings.provider.officialBadge"))
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(Color.accentColor)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1)
+                    .background(Color.accentColor.opacity(0.10))
+                    .clipShape(Capsule())
+                    .overlay(Capsule().strokeBorder(Color.accentColor.opacity(0.35)))
+                Spacer(minLength: 8)
+                Button(AppLanguage.text("settings.models.delete"), role: .destructive) { delete(provider) }
                     .controlSize(.small)
             }
+            if !agent.isEmpty {
+                AgentQuotaBlock(agent: agent, showsUsage: false).id(agent)
+            }
         }
-        .padding(16)
+        .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Weave.card)
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Weave.line))
     }
 
-    private func providerCard(_ provider: ModelProvider) -> some View {
+    private func customProviderCard(_ provider: ModelProvider) -> some View {
         let usedBy = store.settings.agentProviderSelections
             .filter { $0.value == provider.id }
             .map(\.key)
@@ -237,49 +317,22 @@ struct ModelConfigurationPage: View {
         }
     }
 
-    private var officialAgents: [String] {
+    private var officialAgentIDs: [String] {
         ["claude", "codex", "gemini", "grokbuild", "antigravity"]
     }
 
-    /// Official-login quota belongs to the model provider, so it lives on this
-    /// page rather than on each agent.
-    private var officialQuotaSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(AppLanguage.text("settings.models.officialQuota"))
-                .font(.headline)
-            Text(AppLanguage.text("settings.models.officialQuota.hint"))
-                .font(.caption)
-                .foregroundStyle(Weave.muted)
-                .fixedSize(horizontal: false, vertical: true)
-            ForEach(officialAgents, id: \.self) { agent in
-                officialQuotaCard(agent)
-            }
+    /// Official accounts the user has not added yet; they are offered in the
+    /// add-provider flow instead of being listed by default.
+    private var availableOfficialAgents: [String] {
+        officialAgentIDs.filter { agent in
+            !providers.contains { $0.kind == .official && $0.officialAgent == agent }
         }
-        .padding(.top, 8)
-    }
-
-    private func officialQuotaCard(_ agent: String) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                AgentMark(agent: agent, size: 22)
-                Text(HandoffModel.agentName(agent))
-                    .font(.body.weight(.semibold))
-                Text(AppLanguage.text("settings.provider.officialBadge"))
-                    .font(.caption2)
-                    .foregroundStyle(Weave.muted)
-            }
-            AgentQuotaBlock(agent: agent, showsUsage: false).id(agent)
-        }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Weave.card)
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Weave.line))
     }
 
     private func refreshBalances() {
         for provider in providers {
-            guard BalanceService.detect(baseURL: provider.baseURL) != nil,
+            guard provider.kind == .custom,
+                  BalanceService.detect(baseURL: provider.baseURL) != nil,
                   let key = try? ModelProviderKeychain.load(id: provider.id), !key.isEmpty else {
                 balances.removeValue(forKey: provider.id)
                 continue
@@ -389,6 +442,8 @@ struct ModelConfigurationPage: View {
 
     private func startNew() {
         editingID = UUID().uuidString
+        draftKind = .custom
+        draftOfficialAgent = availableOfficialAgents.first ?? "claude"
         name = ""
         format = .anthropic
         baseURL = ""
@@ -403,6 +458,7 @@ struct ModelConfigurationPage: View {
 
     private func startEdit(_ provider: ModelProvider) {
         editingID = provider.id
+        draftKind = .custom
         name = provider.name
         format = provider.format
         baseURL = provider.baseURL
@@ -417,6 +473,7 @@ struct ModelConfigurationPage: View {
 
     private func closeEditor() {
         editingID = nil
+        draftKind = .custom
         apiKey = ""
         existingKey = false
         fetchedModels = []
@@ -427,6 +484,10 @@ struct ModelConfigurationPage: View {
     private func save() {
         do {
             guard let id = editingID, !id.isEmpty else { return }
+            if draftKind == .official && editingIsNew {
+                try saveOfficial(id: id)
+                return
+            }
             let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmedName.isEmpty else {
                 throw CaptureError.invalid(AppLanguage.text("settings.models.nameRequired"))
@@ -476,6 +537,29 @@ struct ModelConfigurationPage: View {
         } catch {
             feedback = ModelConfigurationFeedback(text: error.localizedDescription, isError: true)
         }
+    }
+
+    private func saveOfficial(id: String) throws {
+        let agent = draftOfficialAgent
+        guard !agent.isEmpty, !availableOfficialAgents.isEmpty else {
+            throw CaptureError.invalid(AppLanguage.text("settings.models.officialNone"))
+        }
+        guard !providers.contains(where: { $0.kind == .official && $0.officialAgent == agent }) else {
+            throw CaptureError.invalid(AppLanguage.text("settings.models.officialDuplicate"))
+        }
+        let provider = ModelProvider(
+            id: id,
+            name: HandoffModel.agentName(agent),
+            format: .anthropic,
+            kind: .official,
+            officialAgent: agent
+        )
+        store.update { $0.modelProviders.append(provider) }
+        feedback = ModelConfigurationFeedback(
+            text: String(format: AppLanguage.text("settings.models.saved"), provider.name),
+            isError: false
+        )
+        closeEditor()
     }
 
     /// Providers already chosen by agents are re-written so connection and

@@ -111,7 +111,7 @@ struct AgentProviderEditor: View {
     @State private var feedback: String?
     @State private var failed = false
 
-    private var providers: [ModelProvider] { store.settings.modelProviders }
+    private var providers: [ModelProvider] { store.settings.modelProviders.filter { $0.kind == .custom } }
     private var selection: String? {
         guard let id = store.settings.agentProviderSelections[agent], !id.isEmpty else { return nil }
         return providers.contains { $0.id == id } ? id : nil

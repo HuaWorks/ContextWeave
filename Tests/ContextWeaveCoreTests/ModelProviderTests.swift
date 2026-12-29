@@ -163,4 +163,25 @@ final class ModelProviderTests: XCTestCase {
         XCTAssertEqual(ModelProviderModelList.models(from: Data("not json".utf8)), [])
         XCTAssertEqual(ModelProvider(modelMappings: [ModelMapping(from: "", to: "deepseek-chat")]).defaultModel, "deepseek-chat")
     }
+
+    func testOfficialProviderRoundTripAndLegacyCustomDecode() throws {
+        let official = ModelProvider(
+            id: "o1",
+            name: "Claude Code",
+            format: .anthropic,
+            kind: .official,
+            officialAgent: "claude"
+        )
+        let data = try JSONEncoder().encode(official)
+        let decoded = try JSONDecoder().decode(ModelProvider.self, from: data)
+        XCTAssertEqual(decoded, official)
+        XCTAssertEqual(decoded.kind, .official)
+        XCTAssertEqual(decoded.officialAgent, "claude")
+
+        // Profiles saved before official entries existed decode as custom.
+        let legacy = Data(#"{"id":"p1","name":"DeepSeek","baseURL":"https://api.deepseek.com/v1","format":"openai","modelMappings":[]}"#.utf8)
+        let decodedLegacy = try JSONDecoder().decode(ModelProvider.self, from: legacy)
+        XCTAssertEqual(decodedLegacy.kind, .custom)
+        XCTAssertNil(decodedLegacy.officialAgent)
+    }
 }
