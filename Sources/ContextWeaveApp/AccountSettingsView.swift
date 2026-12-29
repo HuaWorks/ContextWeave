@@ -110,7 +110,6 @@ struct AgentProviderEditor: View {
     @State private var kind: AgentProviderKind = .builtin
     @State private var baseURL = ""
     @State private var apiKey = ""
-    @State private var hasKey = false
     @State private var liveCredential: LiveBalanceCredential?
     @State private var feedback: String?
     @State private var failed = false
@@ -180,6 +179,7 @@ struct AgentProviderEditor: View {
                 }
                 if card != .builtin {
                     Button {
+                        apiKey = ""
                         editing = editing == card ? nil : card
                         if editing == card, card != .custom {
                             baseURL = AgentProviderProfile(kind: card).resolvedBaseURL(agent: agent)
@@ -196,7 +196,7 @@ struct AgentProviderEditor: View {
             if editing == card {
                 TextField(AppLanguage.text("settings.provider.baseURL"), text: $baseURL)
                     .textFieldStyle(.roundedBorder)
-                SecureField(storedKey(card) == nil ? AppLanguage.text("settings.provider.keyMissing") : AppLanguage.text("settings.provider.keySaved"), text: $apiKey)
+                SecureField(storedKey(card, endpoint: baseURL) == nil ? AppLanguage.text("settings.provider.keyMissing") : AppLanguage.text("settings.provider.keySaved"), text: $apiKey)
                     .textFieldStyle(.roundedBorder)
                 Button(AppLanguage.text("settings.provider.save")) {
                     kind = card
@@ -215,7 +215,6 @@ struct AgentProviderEditor: View {
         let profile = store.settings.agentProviders[agent] ?? AgentProviderProfile()
         kind = profile.kind
         baseURL = profile.resolvedBaseURL(agent: agent)
-        hasKey = (try? AgentProviderKeychain.load(agent: agent))?.isEmpty == false
         liveCredential = Self.liveCredential(agent)
     }
 
@@ -270,14 +269,23 @@ struct AgentProviderEditor: View {
         }
     }
 
-    private func storedKey(_ card: AgentProviderKind) -> String? {
-        if let key = try? AgentProviderKeychain.load(agent: agent, kind: card), !key.isEmpty { return key }
-        if kind == card, let key = try? AgentProviderKeychain.load(agent: agent), !key.isEmpty { return key }
-        if let live = liveCredential, providerKind(live.baseURL) == card { return live.apiKey }
+    // Reuse a credential only for the endpoint it was saved for. The editor's
+    // kind and URL may already refer to a different, unsaved selection.
+    private func storedKey(_ card: AgentProviderKind, endpoint: String? = nil) -> String? {
+        guard card != .builtin else { return nil }
+        let profile = store.settings.agentProviders[agent]
+        let target = endpoint ?? (card == .custom ? customURL : AgentProviderProfile(kind: card).resolvedBaseURL(agent: agent))
+        guard let target, !target.isEmpty else { return nil }
+        if let live = liveCredential, live.baseURL == target { return live.apiKey }
+        if let key = try? AgentProviderKeychain.load(agent: agent, kind: card, endpoint: target) { return key }
+        if let profile, profile.kind == card, profile.resolvedBaseURL(agent: agent) == target {
+            return try? AgentProviderKeychain.load(agent: agent, kind: card)
+        }
         return nil
     }
 
     private func select(_ card: AgentProviderKind) {
+        apiKey = ""
         if card == shownKind {
             guard card != .builtin else { return }
             editing = editing == card ? nil : card
@@ -361,19 +369,25 @@ struct AgentProviderEditor: View {
     private func save() {
         let profile = AgentProviderProfile(kind: kind, baseURL: baseURL.trimmingCharacters(in: .whitespacesAndNewlines))
         do {
-            let existing = try AgentProviderKeychain.load(agent: agent)
+            let endpoint = profile.resolvedBaseURL(agent: agent)
+            if kind != .builtin {
+                guard let parts = URLComponents(string: endpoint), let host = parts.host, !host.isEmpty,
+                      ["https", "http"].contains(parts.scheme?.lowercased() ?? ""),
+                      parts.user == nil, parts.password == nil, parts.query == nil, parts.fragment == nil,
+                      !endpoint.contains(where: { $0.isNewline }), !apiKey.contains(where: { $0.isNewline })
+                else { throw AccountQuotaError.invalidResponse }
+            }
+            let existing = storedKey(kind, endpoint: endpoint)
             let typed = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
             let key = typed.isEmpty ? existing : typed
             if kind == .builtin {
                 try AgentProviderKeychain.remove(agent: agent)
-                hasKey = false
             } else {
                 guard let key, !key.isEmpty else { throw AccountQuotaError.missingAPIKey }
-                try AgentProviderKeychain.save(key, agent: agent, kind: kind)
-                hasKey = true
+                try AgentProviderKeychain.save(key, agent: agent, kind: kind, endpoint: endpoint)
             }
             if AgentLiveConfig.supports(agent) {
-                try AgentLiveConfigFile.apply(agent: agent, profile: profile, apiKey: kind == .builtin ? nil : (try AgentProviderKeychain.load(agent: agent)))
+                try AgentLiveConfigFile.apply(agent: agent, profile: profile, apiKey: kind == .builtin ? nil : key)
             }
             store.update { $0.agentProviders[agent] = profile }
             apiKey = ""
@@ -393,19 +407,22 @@ enum AgentLiveConfigFile {
     static func apply(agent: String, profile: AgentProviderProfile, apiKey: String?) throws {
         switch agent {
         case "claude":
-            try ClaudeProviderFile.apply(profile: profile, apiKey: apiKey)
+            let url = ClaudePaths().directory.appendingPathComponent("settings.json")
+            let old = FileManager.default.fileExists(atPath: url.path) ? try Data(contentsOf: url) : nil
+            let updated = try ClaudeProviderSettings.applying(old, kind: profile.kind, baseURL: profile.resolvedBaseURL(agent: agent), apiKey: apiKey ?? "")
+            try write(updated, to: url, replacing: old)
         case "codex":
             try rewrite(AppPaths.codexHome.appendingPathComponent("config.toml")) { text in
                 try AgentLiveConfig.codex(text, kind: profile.kind, baseURL: profile.resolvedBaseURL(agent: agent), apiKey: apiKey ?? "")
             }
         case "gemini":
             let home = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".gemini")
-            try rewrite(home.appendingPathComponent(".env")) { text in
-                try AgentLiveConfig.geminiEnv(text, kind: profile.kind, baseURL: profile.resolvedBaseURL(agent: agent), apiKey: apiKey ?? "")
-            }
             let settingsURL = home.appendingPathComponent("settings.json")
             let old = FileManager.default.fileExists(atPath: settingsURL.path) ? try Data(contentsOf: settingsURL) : nil
             let updated = try AgentLiveConfig.geminiSettings(old, kind: profile.kind)
+            try rewrite(home.appendingPathComponent(".env")) { text in
+                try AgentLiveConfig.geminiEnv(text, kind: profile.kind, baseURL: profile.resolvedBaseURL(agent: agent), apiKey: apiKey ?? "")
+            }
             try write(updated, to: settingsURL, replacing: old)
         case "antigravity":
             let url = AppPaths.antigravityConfigHome.appendingPathComponent("config.json")
@@ -424,24 +441,11 @@ enum AgentLiveConfigFile {
     }
 
     private static func write(_ data: Data, to url: URL, replacing old: Data?) throws {
-        if let old, old != data {
-            try old.write(to: url.appendingPathExtension("contextweave-bak"), options: .atomic)
+        guard old != data else { return }
+        if let old {
+            try AgentLiveConfig.writePrivate(old, to: url.appendingPathExtension("contextweave-bak"))
         }
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try data.write(to: url, options: .atomic)
-    }
-}
-
-enum ClaudeProviderFile {
-    static func apply(profile: AgentProviderProfile, apiKey: String?) throws {
-        let url = ClaudePaths().directory.appendingPathComponent("settings.json")
-        let old = FileManager.default.fileExists(atPath: url.path) ? try Data(contentsOf: url) : nil
-        let updated = try ClaudeProviderSettings.applying(old, kind: profile.kind, baseURL: profile.resolvedBaseURL(agent: "claude"), apiKey: apiKey ?? "")
-        if let old, old != updated {
-            try old.write(to: url.appendingPathExtension("contextweave-bak"), options: .atomic)
-        }
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try updated.write(to: url, options: .atomic)
+        try AgentLiveConfig.writePrivate(data, to: url)
     }
 }
 

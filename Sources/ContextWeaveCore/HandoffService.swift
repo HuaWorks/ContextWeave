@@ -100,8 +100,8 @@ public actor HandoffService {
     }
     public func watchMemory(_ id: SessionID, model: MemoryModelConfiguration?) throws { try store.watch(id, model: model) }
     public func memoryCoverage(_ id: SessionID, minimumNewMessages: Int? = nil) throws -> MemoryCoverage {
-        let settings = SettingsFile.load()
-        return try store.memoryCoverage(id, model: settings.memoryModel, minimumNewMessages: minimumNewMessages ?? settings.memoryAutoUpdateMessageThreshold)
+        // Older installations may still have subscriptions. This build only reads saved summaries.
+        try store.memoryCoverage(id, includeWatch: false, minimumNewMessages: minimumNewMessages ?? AppSettings.defaultMemoryMessageThreshold)
     }
 
     /// Bounded automatic catch-up. Never silently jumps past an uncovered gap.

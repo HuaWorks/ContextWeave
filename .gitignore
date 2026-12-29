@@ -23,7 +23,12 @@ dist/
 *.pfx
 *.key
 
-# Third-party icons are loaded from locally installed apps, never bundled.
+*.profraw
+*.contextweave-bak
+*.jsonl
+*.jsonl.zstd
+
+# Legacy locally sourced agent artwork
 Sources/ContextWeaveApp/Resources/AgentCodexLight.png
 Sources/ContextWeaveApp/Resources/AgentDeepSeek.png
 Sources/ContextWeaveApp/Resources/AgentCursor.png

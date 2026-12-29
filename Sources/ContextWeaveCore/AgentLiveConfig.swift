@@ -1,6 +1,21 @@
 import Foundation
 
 public enum AgentLiveConfig {
+    /// Create the replacement in the destination directory with private permissions
+    /// before writing any credential bytes, then replace the old file atomically.
+    public static func writePrivate(_ data: Data, to url: URL) throws {
+        let directory = url.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let temp = directory.appendingPathComponent(".contextweave-" + UUID().uuidString)
+        let fd = open(temp.path, O_CREAT | O_EXCL | O_WRONLY, 0o600)
+        guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        defer { try? FileManager.default.removeItem(at: temp) }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        try handle.write(contentsOf: data)
+        try handle.close()
+        guard rename(temp.path, url.path) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+    }
+
     public static func supports(_ agent: String) -> Bool {
         ["claude", "codex", "gemini", "antigravity"].contains(agent)
     }
@@ -8,23 +23,18 @@ public enum AgentLiveConfig {
     public static func codex(_ text: String, kind: AgentProviderKind, baseURL: String, apiKey: String) throws -> String {
         var lines = text.components(separatedBy: "\n")
         lines = removeTable(lines, header: "[model_providers.custom]")
+        let rootEnd = lines.firstIndex { $0.trimmingCharacters(in: .whitespaces).hasPrefix("[") } ?? lines.count
+        let assignment = lines[..<rootEnd].firstIndex { rootAssignment($0, key: "model_provider") != nil }
         if kind == .builtin {
-            lines.removeAll { rootAssignment($0, key: "model_provider")?.contains("custom") == true }
+            if let assignment, lines[assignment].contains("custom") { lines.remove(at: assignment) }
             return join(lines)
         }
         let url = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !url.isEmpty, !key.isEmpty else { throw AccountQuotaError.missingAPIKey }
-        var replaced = false
-        lines = lines.map { line in
-            guard !replaced, rootAssignment(line, key: "model_provider") != nil else { return line }
-            replaced = true
-            return "model_provider = \"custom\""
-        }
-        if !replaced {
-            if lines.last?.isEmpty == false { lines.append("") }
-            lines.append("model_provider = \"custom\"")
-        }
+        let selector = "model_provider = \"custom\""
+        if let assignment { lines[assignment] = selector }
+        else { lines.insert(selector, at: rootEnd) }
         let wire = url.contains("api.openai.com") ? "responses" : "chat"
         lines.append("")
         lines.append("[model_providers.custom]")
@@ -61,8 +71,12 @@ public enum AgentLiveConfig {
     }
 
     public static func geminiSettings(_ data: Data?, kind: AgentProviderKind) throws -> Data {
-        var root = (try? JSONSerialization.jsonObject(with: data ?? Data("{}".utf8))) as? [String: Any] ?? [:]
+        guard var root = try JSONSerialization.jsonObject(with: data ?? Data("{}".utf8)) as? [String: Any] else {
+            throw AccountQuotaError.invalidResponse
+        }
+        guard root["security"] == nil || root["security"] is [String: Any] else { throw AccountQuotaError.invalidResponse }
         var security = root["security"] as? [String: Any] ?? [:]
+        guard security["auth"] == nil || security["auth"] is [String: Any] else { throw AccountQuotaError.invalidResponse }
         var auth = security["auth"] as? [String: Any] ?? [:]
         auth["selectedType"] = kind == .builtin ? "oauth-personal" : "gemini-api-key"
         security["auth"] = auth
@@ -71,7 +85,9 @@ public enum AgentLiveConfig {
     }
 
     public static func antigravity(_ data: Data?, kind: AgentProviderKind, baseURL: String, apiKey: String) throws -> Data {
-        var root = (try? JSONSerialization.jsonObject(with: data ?? Data("{}".utf8))) as? [String: Any] ?? [:]
+        guard var root = try JSONSerialization.jsonObject(with: data ?? Data("{}".utf8)) as? [String: Any] else {
+            throw AccountQuotaError.invalidResponse
+        }
         if kind == .builtin {
             root.removeValue(forKey: "gateway")
         } else {
@@ -110,7 +126,7 @@ public enum AgentLiveConfig {
                 continue
             }
             if skipping {
-                if trimmed.hasPrefix("[") && !line.hasPrefix(" ") && !line.hasPrefix("\t") { skipping = false }
+                if trimmed.hasPrefix("[") { skipping = false }
                 else { continue }
             }
             if !skipping { result.append(line) }
@@ -119,7 +135,6 @@ public enum AgentLiveConfig {
     }
 
     private static func rootAssignment(_ line: String, key: String) -> String? {
-        guard !line.hasPrefix(" "), !line.hasPrefix("\t") else { return nil }
         let trimmed = line.trimmingCharacters(in: .whitespaces)
         guard trimmed.hasPrefix(key), let equals = trimmed.dropFirst(key.count).first, equals == "=" || equals == " " else { return nil }
         return trimmed

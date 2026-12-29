@@ -437,12 +437,12 @@ final class SessionStore {
         return MemorySourceSnapshot(count: size, lastID: lastID, digest: try prefixDigest(id, count: size))
     }
 
-    func memoryCoverage(_ id: SessionID, model: MemoryModelConfiguration? = nil, minimumNewMessages: Int = AppSettings.defaultMemoryMessageThreshold) throws -> MemoryCoverage {
+    func memoryCoverage(_ id: SessionID, includeWatch: Bool = true, model: MemoryModelConfiguration? = nil, minimumNewMessages: Int = AppSettings.defaultMemoryMessageThreshold) throws -> MemoryCoverage {
         let total = try count("SELECT COUNT(*) FROM messages WHERE agent=? AND external_id=?", [id.agent,id.externalID])
         let dialogue = try count("SELECT COUNT(*) FROM messages WHERE agent=? AND external_id=? AND role IN ('user','assistant')", [id.agent,id.externalID])
         let pending = try pendingDialogueMessages(id)
         let threshold = max(1, minimumNewMessages)
-        let watch = try rows("SELECT dirty,failures,endpoint,model FROM semantic_watch WHERE agent=? AND external_id=? AND enabled=1", [id.agent,id.externalID]).first
+        let watch = includeWatch ? try rows("SELECT dirty,failures,endpoint,model FROM semantic_watch WHERE agent=? AND external_id=? AND enabled=1", [id.agent,id.externalID]).first : nil
         let automatic = watch.map { row in
             if let model, row[2] != model.endpoint || row[3] != model.model { return "model_changed" }
             return row[1] != "0" ? "retrying" : row[0] == "1" ? (pending >= threshold ? "pending" : "accumulating") : "idle"

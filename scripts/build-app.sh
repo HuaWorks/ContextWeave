@@ -9,7 +9,7 @@ feed_url=http://127.0.0.1:8765/appcast.xml
 update_key=pwOAK2xEkG20mV+hUoDC69S+fb5gryk8oEqHg9ZPvgM=
 update_settings='<key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>'
 if [ "${CONTEXTWEAVE_PUBLIC_UPDATES:-0}" = 1 ]; then
-    feed_url=https://raw.githubusercontent.com/diwenhua/ContextWeave/sparkle-feed/appcast.xml
+    feed_url=https://github.com/HuaWorks/ContextWeave/releases/latest/download/appcast.xml
     update_key=Dkwkh5HfO34aRNe4yfamfA9F2WzK1joV3WT5eomzUic=
     update_settings='<key>SURequireSignedFeed</key><true/>
 <key>SUVerifyUpdateBeforeExtraction</key><true/>'

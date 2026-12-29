@@ -1,4 +1,4 @@
-name: Publish Sparkle feed
+name: Bridge legacy Sparkle installations
 on:
   release:
     types: [published]
@@ -19,9 +19,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: main
-      - name: Publish signed appcast for the latest stable release
+      - name: Copy the first signed migration feed for legacy installations
         env:
           GH_TOKEN: ${{ github.token }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
         run: ./scripts/publish-sparkle-feed.sh

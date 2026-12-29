@@ -12,16 +12,6 @@ final class HandoffModel: ObservableObject {
     @Published var codexProjects = CodexProjectCatalog()
     @Published var sessions: [SessionSummary] = []
     @Published var archivedSessions: [SessionSummary] = []
-    @Published var memories: [ProjectMemory] = []
-    @Published var memoryConflicts: [MemoryConflict] = []
-    @Published private(set) var extractingMemory: SessionID?
-    @Published private(set) var processedMessages = 0
-    @Published var watchedSessions: Set<SessionID> = []
-    @Published var memoryUpdatePreferences: [SessionID: MemoryUpdatePreference] = [:]
-    private var automaticRestartRequested = false
-    private var pendingMemoryPreferenceChanges = 0
-    private var automaticWorker: Task<Void,Never>?
-    @Published var memoryExtractionMessage: String?
     @Published var projects: [String] = []
     @Published var workspaces: [WorkspaceBinding] = []
     @Published var report = CaptureReport()
@@ -43,9 +33,6 @@ final class HandoffModel: ObservableObject {
     private var draining = false
     private var queuedSources: Set<String> = []
     private var busySources: Set<String> = []
-    private var appliedModel: MemoryModelConfiguration
-    private var appliedMemoryAgents: Set<String>
-    private var appliedMemoryThreshold: Int
     private var appliedWatchAutomatically = true
     private var appliedScanIntervalSeconds = AppSettings.defaultScanIntervalSeconds
     private var appliedDisabledAgents: Set<String> = []
@@ -54,9 +41,6 @@ final class HandoffModel: ObservableObject {
     private var serviceGeneration = 0
 
     init(settings: SettingsStore) {
-        appliedModel = settings.settings.memoryModel
-        appliedMemoryAgents = settings.settings.memoryAutoUpdateAgents
-        appliedMemoryThreshold = settings.settings.memoryAutoUpdateMessageThreshold
         settingsStore = settings
         RunNotifier.shared.setEnabled(settings.settings.notificationsEnabled)
         configuration = settings.settings.captureConfiguration()
@@ -97,17 +81,6 @@ final class HandoffModel: ObservableObject {
     func apply(_ newSettings: AppSettings) {
         RunNotifier.shared.setEnabled(newSettings.notificationsEnabled)
         let newConfiguration = newSettings.captureConfiguration()
-        let memoryPolicyChanged = appliedModel != newSettings.memoryModel
-            || appliedMemoryAgents != newSettings.memoryAutoUpdateAgents
-            || appliedMemoryThreshold != newSettings.memoryAutoUpdateMessageThreshold
-        if memoryPolicyChanged || newConfiguration != configuration {
-            automaticWorker?.cancel()
-            appliedModel = newSettings.memoryModel
-            appliedMemoryAgents = newSettings.memoryAutoUpdateAgents
-            appliedMemoryThreshold = newSettings.memoryAutoUpdateMessageThreshold
-            watchedSessions = []
-            if let service, newConfiguration == configuration { startAutomaticWorker(service) }
-        }
         let cadenceChanged = appliedWatchAutomatically != newSettings.watchAutomatically
             || appliedScanIntervalSeconds != newSettings.scanIntervalSeconds
         let agentsChanged = appliedDisabledAgents != newSettings.disabledAgents
@@ -128,8 +101,6 @@ final class HandoffModel: ObservableObject {
         codexProjects = CodexProjectCatalog()
         sessions = []
         archivedSessions = []
-        memories = []
-        memoryUpdatePreferences = [:]
         projects = []
         workspaces = []
         report = CaptureReport()
@@ -189,155 +160,6 @@ final class HandoffModel: ObservableObject {
             }
             report = scanned
             await publishScanProgress(service)
-            startAutomaticWorker(service)
-        }
-    }
-
-    func reviewMemory(_ memory: ProjectMemory, status: String) {
-        guard let service else { return }
-        Task {
-            do {
-                try await service.setMemoryStatus(id: memory.id, status: status)
-                await publishScanProgress(service)
-            } catch { self.error = error.localizedDescription }
-        }
-    }
-
-    func dismissConflict(_ conflict: MemoryConflict) {
-        guard let service else { return }
-        Task {
-            do {
-                try await service.dismissConflict(conflict)
-                await publishScanProgress(service)
-            } catch { self.error = error.localizedDescription }
-        }
-    }
-
-    func replaceMemory(_ old: ProjectMemory, with new: ProjectMemory) {
-        guard let service else { return }
-        Task {
-            do {
-                try await service.replaceMemory(old.id, with: new.id)
-                await publishScanProgress(service)
-            } catch { self.error = error.localizedDescription }
-        }
-    }
-
-    func moveMemory(_ memory: ProjectMemory, scope: String) {
-        guard let service else { return }
-        Task {
-            do {
-                try await service.setMemoryScope(id: memory.id, scope: scope)
-                await publishScanProgress(service)
-            } catch { self.error = error.localizedDescription }
-        }
-    }
-
-    func effectiveMemoryUpdate(_ id: SessionID) -> Bool {
-        (memoryUpdatePreferences[id] ?? .inherit).isEnabled(agentDefault: settingsStore.settings.memoryAutoUpdateAgents.contains(id.agent))
-    }
-
-    func setMemoryUpdate(_ id: SessionID, preference: MemoryUpdatePreference) {
-        guard let service else { return }
-        pendingMemoryPreferenceChanges += 1
-        automaticWorker?.cancel()
-        Task {
-            defer {
-                pendingMemoryPreferenceChanges -= 1
-                if let current = self.service { startAutomaticWorker(current) }
-            }
-            do {
-                try await service.setMemoryUpdatePreference(id, preference: preference)
-                guard self.service === service else { return }
-                memoryUpdatePreferences = try await service.memoryUpdatePreferences()
-            } catch { memoryExtractionMessage = error.localizedDescription }
-        }
-    }
-
-    private func startAutomaticWorker(_ service: HandoffService) {
-        // A scan finishing during an override write must not restart old policy.
-        guard pendingMemoryPreferenceChanges == 0 else { return }
-        guard automaticWorker == nil else { automaticRestartRequested = true; return }
-        let model = settingsStore.settings.memoryModel
-        let agents = settingsStore.settings.memoryAutoUpdateAgents
-        let threshold = settingsStore.settings.memoryAutoUpdateMessageThreshold
-        automaticWorker = Task {
-            defer {
-                automaticWorker = nil
-                if automaticRestartRequested {
-                    automaticRestartRequested = false
-                    if let current = self.service { startAutomaticWorker(current) }
-                }
-            }
-            do {
-                try Task.checkCancellation()
-                try await service.synchronizeMemoryUpdates(agents: agents, model: model)
-                try Task.checkCancellation()
-                guard self.service === service else { return }
-                memoryUpdatePreferences = try await service.memoryUpdatePreferences()
-                watchedSessions = try await service.watchedSessions(model)
-                revision += 1
-                for (id, revision) in try await service.pendingExtractions(model, minimumNewMessages: threshold) {
-                    guard self.service === service, model == settingsStore.settings.memoryModel,
-                          agents == settingsStore.settings.memoryAutoUpdateAgents,
-                          threshold == settingsStore.settings.memoryAutoUpdateMessageThreshold,
-                          !Task.isCancelled, extractingMemory == nil else { break }
-                    guard effectiveMemoryUpdate(id), watchedSessions.contains(id) else { continue }
-                    extractingMemory = id
-                    processedMessages = 0
-                    memoryExtractionMessage = nil
-                    defer { extractingMemory = nil }
-                    do {
-                        let key = try MemoryModelKeychain.load(endpoint: model.validatedEndpoint())
-                        try await extract(service, id: id, model: model, key: key)
-                        try Task.checkCancellation()
-                        try await service.finishWatch(id, revision: revision, success: true)
-                        memoryExtractionMessage = AppLanguage.text("memory.semantic.success")
-                        await publishScanProgress(service)
-                    } catch {
-                        if Task.isCancelled { break }
-                        try await service.finishWatch(id, revision: revision, success: false)
-                        memoryExtractionMessage = error.localizedDescription
-                    }
-                }
-            } catch {
-                if !Task.isCancelled { memoryExtractionMessage = error.localizedDescription }
-            }
-        }
-    }
-
-    func memoryCoverage(_ id: SessionID) async throws -> MemoryCoverage? { try await service?.memoryCoverage(id, minimumNewMessages: settingsStore.settings.memoryAutoUpdateMessageThreshold) }
-
-    func evidence(for memory: ProjectMemory) async throws -> String {
-        guard let service, let message = memory.sourceMessageID else { throw CaptureError.invalid("Source unavailable") }
-        let id = try SessionID(agent: memory.agent, externalID: memory.externalID)
-        return try await service.evidence(project: memory.stableProjectID, id: id, message: message).content
-    }
-
-    private func extract(_ service: HandoffService, id: SessionID, model: MemoryModelConfiguration, key: String?) async throws {
-        try await service.extractSemanticMemory(session: id, model: model, apiKey: key) { count in
-            await MainActor.run { self.processedMessages = count }
-        }
-    }
-
-    func extractMemory(_ id: SessionID) {
-        guard let service, extractingMemory == nil else { return }
-        let model = settingsStore.settings.memoryModel
-        extractingMemory = id
-        processedMessages = 0
-        memoryExtractionMessage = nil
-        Task {
-            defer {
-                extractingMemory = nil
-                if self.service === service { startAutomaticWorker(service) }
-            }
-            do {
-                let url = try model.validatedEndpoint()
-                let key = try MemoryModelKeychain.load(endpoint: url)
-                try await extract(service, id: id, model: model, key: key)
-                await publishScanProgress(service)
-                memoryExtractionMessage = AppLanguage.text("memory.semantic.success")
-            } catch { memoryExtractionMessage = error.localizedDescription }
         }
     }
 
@@ -351,9 +173,6 @@ final class HandoffModel: ObservableObject {
             let catalog = await source.codexProjectCatalog()
             let loaded = try await source.displaySessions()
             let loadedArchived = try await source.displayArchivedSessions()
-            let loadedMemories = try await source.displayMemories()
-            let loadedConflicts = try await source.memoryConflicts()
-            let loadedPreferences = try await source.memoryUpdatePreferences()
             let loadedProjects = try await source.projects()
             let loadedWorkspaces = try await source.workspaceBindings()
             let loadedStats = try await source.stats()
@@ -365,9 +184,6 @@ final class HandoffModel: ObservableObject {
             noteFinishedRuns(from: loaded)
             sessions = loaded
             archivedSessions = loadedArchived
-            memories = loadedMemories
-            memoryConflicts = loadedConflicts
-            memoryUpdatePreferences = loadedPreferences
             error = nil
             revision += 1
         } catch {

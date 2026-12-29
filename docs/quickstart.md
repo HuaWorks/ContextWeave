@@ -15,14 +15,11 @@ The app is a normal macOS application. Capture and MCP handoff do not require a 
 
 ## 2. Connect your agents
 
-Open **Settings → Agent Access**.
+1. Open **Agents** in the sidebar and select an installed agent.
+2. Check its MCP status. Turn **Show** on to register ContextWeave. If the switch is already on but the registration is missing, turn it off and back on.
+3. Restart the agent or reload MCP and start a new session.
 
-
-1. ContextWeave detects installed agents it knows how to configure.
-2. Click **Configure detected agents**, or configure one agent at a time.
-3. Restart the agent after connecting. It needs a new session to load the `contextweave` MCP server.
-
-The registration is written only after you click a button. ContextWeave preserves other MCP servers, backs up configuration files, and refuses to overwrite an unmanaged `contextweave` entry.
+For supported agents, turning Show off stops capture, hides existing sessions and removes the managed registration. Stored conversations remain on disk. Provider settings are separate. Saving a provider can write credentials into the agent’s own configuration. Keep these files and their backups private.
 
 Supported agents: Codex, Claude Code, Cursor, DeepSeek Harness, and Antigravity.
 
@@ -46,7 +43,7 @@ memory_get_context with that project ID and target_agent="dsh".
 Review the handoff, check git status, and continue from the next step.
 ```
 
-Replace `dsh` with `codex`, `claude`, or `cursor` depending on the receiving agent. Supported targets are the agents configured in Agent Access.
+Replace `dsh` with `codex`, `claude`, or `cursor` depending on the receiving agent. Supported targets are the agents configured in Agents.
 
 The receiving agent will get project-scoped progress notes and bounded recent context. It will not resume the other agent's native execution state; this is a context transfer, not a session replay.
 

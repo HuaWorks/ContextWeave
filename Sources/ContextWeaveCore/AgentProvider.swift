@@ -1,5 +1,6 @@
 import Foundation
 import Security
+import CryptoKit
 
 public enum AgentProviderKind: String, Codable, CaseIterable, Sendable {
     case builtin
@@ -49,7 +50,9 @@ public enum ClaudeProviderSettings {
     public static func applying(_ data: Data?, kind: AgentProviderKind, baseURL: String, apiKey: String) throws -> Data {
         let source = data ?? Data("{}".utf8)
         let object = try JSONSerialization.jsonObject(with: source)
-        var root = object as? [String: Any] ?? [:]
+        guard var root = object as? [String: Any], root["env"] == nil || root["env"] is [String: Any] else {
+            throw AccountQuotaError.invalidResponse
+        }
         var env = root["env"] as? [String: Any] ?? [:]
         if kind == .builtin {
             for key in managedEnvKeys { env.removeValue(forKey: key) }
@@ -75,6 +78,19 @@ public enum AgentProviderKeychain {
 
     public static func load(agent: String) throws -> String? {
         try copy(account: agent)
+    }
+
+    static func account(agent: String, kind: AgentProviderKind, endpoint: String) -> String {
+        let hash = SHA256.hash(data: Data(endpoint.utf8)).map { String(format: "%02x", $0) }.joined()
+        return "\(agent)#\(kind.rawValue)#\(hash)"
+    }
+
+    public static func load(agent: String, kind: AgentProviderKind, endpoint: String) throws -> String? {
+        try copy(account: account(agent: agent, kind: kind, endpoint: endpoint))
+    }
+
+    public static func save(_ key: String, agent: String, kind: AgentProviderKind, endpoint: String) throws {
+        try save(key, account: account(agent: agent, kind: kind, endpoint: endpoint))
     }
 
     private static func copy(account: String) throws -> String? {

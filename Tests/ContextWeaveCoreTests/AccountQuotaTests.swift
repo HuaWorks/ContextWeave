@@ -106,6 +106,31 @@ final class AccountQuotaTests: XCTestCase {
         }
     }
 
+    func testProviderSecretsAreScopedAndFilesArePrivate() throws {
+        let first = AgentProviderKeychain.account(agent: "codex", kind: .custom, endpoint: "https://first.example")
+        XCTAssertNotEqual(first, AgentProviderKeychain.account(agent: "codex", kind: .custom, endpoint: "https://second.example"))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("config")
+        for value in ["initial", "replacement"] {
+            try AgentLiveConfig.writePrivate(Data(value.utf8), to: file)
+            XCTAssertEqual(try Data(contentsOf: file), Data(value.utf8))
+            XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions] as? Int, 0o600)
+        }
+    }
+
+    func testMalformedProviderFilesAreNotReplaced() {
+        XCTAssertThrowsError(try AgentLiveConfig.geminiSettings(Data(#"{"security":"bad"}"#.utf8), kind: .builtin))
+        XCTAssertThrowsError(try AgentLiveConfig.antigravity(Data("{".utf8), kind: .builtin, baseURL: "", apiKey: ""))
+        XCTAssertThrowsError(try ClaudeProviderSettings.applying(Data("[]".utf8), kind: .builtin, baseURL: "", apiKey: ""))
+    }
+
+    func testCodexProviderSelectorStaysAboveProjectTables() throws {
+        let table = "[profiles.local]\nmodel_provider = \"local\"\n"
+        let result = try AgentLiveConfig.codex(table, kind: .custom, baseURL: "https://example.org", apiKey: "fixture")
+        XCTAssertTrue(result.hasPrefix("model_provider = \"custom\"\n" + table))
+    }
+
     func testLiveConfigWritesOnlyProviderFields() throws {
         let codex = """
         model = "gpt-6.1-sol"

@@ -44,7 +44,7 @@ struct AgentConfigurationPage: View {
                         }
                     }
                 }
-                memoryControl
+                refreshControl
                 if let feedback {
                     Text(feedback.text)
                         .font(.caption)
@@ -112,23 +112,9 @@ struct AgentConfigurationPage: View {
                     }
                 }
                 configCard(AppLanguage.text("agents.page.provider")) {
-                    AgentProviderEditor(agent: item.agent)
+                    AgentProviderEditor(agent: item.agent).id(item.agent)
                     if ["claude", "codex", "gemini", "grokbuild", "antigravity"].contains(item.agent) {
-                        AgentQuotaBlock(agent: item.agent)
-                    }
-                }
-                if spec?.captures == true {
-                    configCard(AppLanguage.text("agents.page.capture")) {
-                        Toggle(AppLanguage.text("settings.agents.memoryAutoUpdate"), isOn: Binding(
-                            get: { store.settings.memoryAutoUpdateAgents.contains(item.agent) },
-                            set: { on in
-                                store.update {
-                                    if on { $0.memoryAutoUpdateAgents.insert(item.agent) }
-                                    else { $0.memoryAutoUpdateAgents.remove(item.agent) }
-                                }
-                            }
-                        ))
-                        .toggleStyle(.switch)
+                        AgentQuotaBlock(agent: item.agent).id(item.agent)
                     }
                 }
                 if spec?.managesMCP == true {
@@ -289,22 +275,8 @@ struct AgentConfigurationPage: View {
         )
     }
 
-    private var memoryControl: some View {
+    private var refreshControl: some View {
         HStack {
-            Text(AppLanguage.text("agents.page.memory"))
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(Weave.muted)
-            Picker(AppLanguage.text("settings.agents.memoryThreshold"), selection: Binding(
-                get: { store.settings.memoryAutoUpdateMessageThreshold },
-                set: { value in store.update { $0.memoryAutoUpdateMessageThreshold = value } }
-            )) {
-                ForEach(AppSettings.memoryMessageThresholdChoices, id: \.self) { count in
-                    Text(String(format: AppLanguage.text("settings.agents.memoryThresholdCount"), count)).tag(count)
-                }
-            }
-            .labelsHidden()
-            .pickerStyle(.menu)
-            .fixedSize()
             Spacer()
             Button { reload() } label: { Image(systemName: "arrow.clockwise") }
                 .buttonStyle(.borderless)
@@ -388,4 +360,3 @@ private struct AgentConfigFeedback {
     let text: String
     var isError = false
 }
-

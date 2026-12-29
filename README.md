@@ -49,7 +49,6 @@ ContextWeave gives your agents a **shared, local project memory** — without up
 | **Project-scoped, not chat-scoped** | Sessions are tied to stable project identities. Progress notes and retrieved history stay with the project, even when sessions come from different agents. |
 | **Local by design** | Source logs are read-only. Sessions live in a local SQLite database, and workspace paths are redacted from generated handoffs. There is no ContextWeave account or hosted service. |
 | **Built for real transcripts** | Incremental capture, compressed Codex and Harness logs, concurrent source scanning, paginated history, live run status, and archived conversations. |
-| **Optional model memory** | Turn on model-generated summaries per agent or per session. It is opt-in, records coverage, and cites the original messages instead of replacing your history with a black box. |
 
 ## Works with your agents
 
@@ -96,13 +95,15 @@ Download the latest **signed macOS DMG** from [Releases](https://github.com/HuaW
 - Apple silicon for the prebuilt DMG; build from source for other Macs
 - No Node runtime, model API key, or remote service is required for capture and handoff
 
+In signed releases, use Check for Updates or enable automatic checks in Settings. Older installations may need a second check after the first upgrade.
+
 ### Connect your agents
 
-1. Open **Settings → Agent Access**.
-2. Click **Configure detected agents** — or configure Codex, Claude Code, Cursor, DeepSeek Harness, and Antigravity individually.
-3. Restart the affected agent so it loads the `contextweave` MCP server.
+1. Open **Agents** in the sidebar and select an installed agent.
+2. Check its MCP status. Turn **Show** on to register ContextWeave. If the switch is already on but the registration is missing, turn it off and back on.
+3. Restart the agent or reload MCP and start a new session.
 
-ContextWeave only writes an MCP registration after you click a button. It preserves other servers and backs up files before editing.
+For supported agents, turning Show off stops capture, hides existing sessions and removes the managed registration. Stored conversations remain on disk. Provider settings are separate. Saving a provider can write credentials into the agent’s own configuration. Keep these files and their backups private.
 
 ### Hand off in one prompt
 
@@ -137,13 +138,12 @@ The complete setup, tool reference, and troubleshooting guide live in [docs/hand
 - **Read-only source access.** ContextWeave never rewrites agent session files.
 - **Local SQLite.** The database and settings live under `~/Library/Application Support/ContextWeave/`.
 - **Path redaction.** Handoffs replace bound workspace paths with `[PROJECT]` and other local paths with `[LOCAL_PATH]`.
-- **Opt-in model use.** Model memory extraction only runs when you enable it, sends redacted user/assistant text to your configured provider, and keeps source citations locally.
 
 Redaction is best-effort. Review context before sharing it outside your machine. See [storage and security details](docs/handoff.md#storage-and-capture).
 
 ## Project status
 
-ContextWeave is under active development. Session capture, project-scoped MCP handoff, model memory, archived conversations, and native settings are implemented. Full-text search and cross-device synchronization are still planned. Agent log formats are undocumented and can change, so adapters are updated as the tools evolve.
+ContextWeave is under active development. Session capture, project-scoped MCP handoff, archived conversations, and native settings are implemented. Full-text search and cross-device synchronization are still planned. Agent log formats are undocumented and can change, so adapters are updated as the tools evolve.
 
 ## Documentation
 

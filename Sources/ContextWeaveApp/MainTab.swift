@@ -4,7 +4,6 @@ import Foundation
 /// and the rail will add the corresponding tab automatically.
 enum MainTab: String, CaseIterable, Identifiable {
     case sessions
-    case memory
     case usage
     case archived
 
@@ -13,7 +12,6 @@ enum MainTab: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .sessions: AppLanguage.text("tab.sessions")
-        case .memory: AppLanguage.text("tab.memory")
         case .usage: AppLanguage.text("tab.usage")
         case .archived: AppLanguage.text("tab.archived")
         }
@@ -22,7 +20,6 @@ enum MainTab: String, CaseIterable, Identifiable {
     var icon: String {
         switch self {
         case .sessions: "bubble.left.and.bubble.right"
-        case .memory: "memorychip"
         case .usage: "chart.bar"
         case .archived: "archivebox"
         }

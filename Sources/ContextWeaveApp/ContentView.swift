@@ -135,7 +135,6 @@ struct ContentView: View {
         } else {
             switch selectedTab {
             case .sessions: sessionsPage
-            case .memory: MemoryPage(projectLabel: projectLabel, openSession: reveal)
             case .usage: UsagePage()
             case .archived: archivedPage
             }

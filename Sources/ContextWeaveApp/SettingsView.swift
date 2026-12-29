@@ -33,7 +33,6 @@ struct SettingsView: View {
                     case .general: GeneralSettingsView()
                     case .notifications: NotificationsSettingsView()
                     case .capture: CaptureSettingsView()
-                    case .memoryModel: MemoryModelSettingsView()
                     case .about: AboutSettingsView()
                     }
                 }
@@ -47,7 +46,7 @@ struct SettingsView: View {
     }
 
     private enum Panel: String, CaseIterable, Identifiable {
-        case general, notifications, capture, memoryModel, about
+        case general, notifications, capture, about
 
         var id: String { rawValue }
 
@@ -56,7 +55,6 @@ struct SettingsView: View {
             case .general: AppLanguage.text("settings.section.general")
             case .notifications: AppLanguage.text("settings.section.notifications")
             case .capture: AppLanguage.text("settings.section.capture")
-            case .memoryModel: AppLanguage.text("settings.section.memoryModel")
             case .about: AppLanguage.text("settings.section.about")
             }
         }
@@ -66,108 +64,11 @@ struct SettingsView: View {
             case .general: "slider.horizontal.3"
             case .notifications: "bell"
             case .capture: "arrow.triangle.2.circlepath"
-            case .memoryModel: "brain.head.profile"
             case .about: "info.circle"
             }
         }
     }
 }
-
-// MARK: - Memory model
-
-private struct MemoryModelSettingsView: View {
-    @EnvironmentObject private var store: SettingsStore
-    @State private var endpoint = ""
-    @State private var modelName = ""
-    @State private var apiKey = ""
-    @State private var hasKey = false
-    @State private var feedback: String?
-    @State private var testing = false
-
-    private var configuration: MemoryModelConfiguration { MemoryModelConfiguration(endpoint: endpoint, model: modelName) }
-
-    var body: some View {
-        SettingsPage(title: AppLanguage.text("settings.section.memoryModel"), subtitle: AppLanguage.text("settings.model.intro")) {
-            GroupBox {
-                VStack(alignment: .leading, spacing: 14) {
-                    HStack {
-                        Text(AppLanguage.text("settings.model.presets"))
-                        Spacer()
-                        Button("DeepSeek") { endpoint = "https://api.deepseek.com/chat/completions"; checkKey() }
-                        Button("OpenAI") { endpoint = "https://api.openai.com/v1/chat/completions"; checkKey() }
-                    }
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text(AppLanguage.text("settings.model.endpoint")).font(.caption.weight(.semibold))
-                        TextField("https://…/chat/completions", text: $endpoint).textFieldStyle(.roundedBorder)
-                    }
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text(AppLanguage.text("settings.model.name")).font(.caption.weight(.semibold))
-                        TextField(AppLanguage.text("settings.model.nameHint"), text: $modelName).textFieldStyle(.roundedBorder)
-                    }
-                    VStack(alignment: .leading, spacing: 5) {
-                        HStack {
-                            Text("API Key").font(.caption.weight(.semibold))
-                            Spacer()
-                            Text(AppLanguage.text(hasKey ? "settings.model.keySaved" : "settings.model.keyMissing")).font(.caption).foregroundStyle(.secondary)
-                        }
-                        SecureField(AppLanguage.text("settings.model.keyHint"), text: $apiKey).textFieldStyle(.roundedBorder)
-                    }
-                    Text(AppLanguage.text("settings.model.privacy")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                }.padding(8)
-            }
-            HStack {
-                Button(AppLanguage.text("settings.model.save")) { save() }.buttonStyle(.borderedProminent)
-                Button(AppLanguage.text("settings.model.test")) { test() }.disabled(testing)
-                Button(AppLanguage.text("settings.model.removeKey")) { removeKey() }.disabled(!hasKey)
-                if testing { ProgressView().controlSize(.small) }
-                Spacer()
-            }
-            Text(AppLanguage.text("settings.model.testHint")).font(.caption).foregroundStyle(.secondary)
-            Text(AppLanguage.text("settings.model.notIntegrated")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            if let feedback { Text(feedback).font(.callout).textSelection(.enabled) }
-        }
-        .onAppear { endpoint = store.settings.memoryModel.endpoint; modelName = store.settings.memoryModel.model; checkKey() }
-        .onChange(of: endpoint) { _ in apiKey = ""; checkKey() }
-    }
-
-    private func checkKey() {
-        do { hasKey = try configuration.validatedEndpoint().withKeychainValue != nil }
-        catch { hasKey = false }
-    }
-    private func save() {
-        do {
-            let url = try configuration.validatedEndpoint()
-            guard !modelName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw ModelConfigurationError.missingModel }
-            if !apiKey.isEmpty { try MemoryModelKeychain.save(apiKey, endpoint: url); apiKey = "" }
-            let value = configuration
-            store.update { $0.memoryModel = value }
-            checkKey()
-            feedback = AppLanguage.text("settings.model.saved")
-        } catch { feedback = error.localizedDescription }
-    }
-    private func removeKey() {
-        do { try MemoryModelKeychain.remove(endpoint: configuration.validatedEndpoint()); apiKey = ""; hasKey = false; feedback = AppLanguage.text("settings.model.removed") }
-        catch { feedback = error.localizedDescription }
-    }
-    private func test() {
-        let current = configuration, typedKey = apiKey
-        testing = true
-        Task {
-            defer { testing = false }
-            do {
-                let url = try current.validatedEndpoint()
-                let key = typedKey.isEmpty ? try MemoryModelKeychain.load(endpoint: url) : typedKey
-                try await MemoryModelConnection.test(configuration: current, apiKey: key)
-                feedback = AppLanguage.text("settings.model.success")
-            } catch { feedback = error.localizedDescription }
-        }
-    }
-}
-
-private extension URL {
-    var withKeychainValue: String? { get throws { try MemoryModelKeychain.load(endpoint: self) } }
-}
-
 
 // MARK: - Notifications
 
@@ -545,4 +446,3 @@ struct SettingsPage<Content: View>: View {
         }
     }
 }
-
