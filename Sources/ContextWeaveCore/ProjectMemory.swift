@@ -1,6 +1,3 @@
-import Foundation
-import CryptoKit
-
 /// A compressed note ContextWeave keeps for one captured conversation.
 public struct ProjectMemory: Sendable, Equatable {
     public let id: String

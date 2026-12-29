@@ -33,8 +33,9 @@ To start a release, replace `<tested-commit-sha>` with the commit SHA from the t
 
 ```sh
 git fetch origin main
-git tag -a v0.1.0 -m "v0.1.0" <tested-commit-sha>
-git push origin v0.1.0
+tag=vX.Y.Z  # Replace with a new stable version before running.
+git tag -a "$tag" -m "$tag" <tested-commit-sha>
+git push origin "$tag"
 ```
 
 A published tag should not be moved or reused. If packaging fails before the draft is created, correct the problem and create a new version tag; check existing drafts and assets before rerunning.

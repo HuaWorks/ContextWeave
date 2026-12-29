@@ -2,7 +2,7 @@ import XCTest
 @testable import ContextWeaveCore
 
 final class MemoryProcessingTests: XCTestCase {
-    func testQueuedWorkSurvivesReopenAndDoesNotRepeat() throws {
+    func testCaptureAndReopenDoNotGenerateMemories() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -18,14 +18,6 @@ final class MemoryProcessingTests: XCTestCase {
         }
         let reopened = try SessionStore(url: url)
         XCTAssertTrue(try reopened.memories(agent: id.agent, externalID: id.externalID).isEmpty)
-        let result = try JSONDecoder().decode(SemanticMemoryExtraction.self, from: Data(#"{"checkpoint":"目标：实现功能","candidates":[{"kind":"preference","content":"使用中文","sourceMessageID":"1"}]}"#.utf8))
-        try reopened.saveSemanticMemory(result, session: id, expected: session.messages)
-        try reopened.saveSemanticMemory(result, session: id, expected: session.messages)
-        let saved = try reopened.memories(agent: id.agent, externalID: id.externalID)
-        XCTAssertEqual(saved.filter { $0.content == "使用中文" }.count, 1)
-        XCTAssertEqual(saved.first { $0.content == "使用中文" }?.status, "candidate")
-        let changed = [SessionMessage(id: "1", role: .user, content: "修改后的内容", timestampMilliseconds: nil)]
-        XCTAssertThrowsError(try reopened.saveSemanticMemory(result, session: id, expected: changed))
     }
 
     func testTaskRankingFindsChineseAndEnglishTerms() {

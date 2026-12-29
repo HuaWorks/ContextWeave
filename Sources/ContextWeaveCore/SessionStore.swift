@@ -168,7 +168,6 @@ final class SessionStore {
                         }
                     }
                     try insertMessages(session, path: path)
-                    try run("UPDATE semantic_watch SET dirty=1,revision=revision+1 WHERE agent=? AND external_id=?", [agent, externalID])
                     let total = try count("SELECT COUNT(*) FROM messages WHERE agent=? AND external_id=?", [agent, externalID])
                     let activity = Int64(try text("SELECT MAX(timestamp) FROM messages WHERE agent=? AND external_id=?", [agent, externalID]) ?? "") ?? 0
                     let storedTitle = try text("SELECT title FROM sessions WHERE agent=? AND external_id=?", [agent, externalID])
@@ -328,95 +327,6 @@ final class SessionStore {
         try run("UPDATE memories SET scope=? WHERE id=? AND status NOT IN ('checkpoint','superseded')", [scope, id])
     }
 
-    func memoryUpdatePreferences() throws -> [SessionID: MemoryUpdatePreference] {
-        var result: [SessionID: MemoryUpdatePreference] = [:]
-        for row in try rows("SELECT agent,external_id,mode FROM semantic_preferences") {
-            if let agent = row[0], let external = row[1], let mode = row[2].flatMap(MemoryUpdatePreference.init(rawValue:)) {
-                result[try SessionID(agent: agent, externalID: external)] = mode
-            }
-        }
-        return result
-    }
-
-    func setMemoryUpdatePreference(_ id: SessionID, preference: MemoryUpdatePreference) throws {
-        guard try summary(id) != nil else { throw CaptureError.invalid("Session not found") }
-        if preference == .inherit {
-            try run("DELETE FROM semantic_preferences WHERE agent=? AND external_id=?", [id.agent,id.externalID])
-        } else {
-            try run("INSERT OR REPLACE INTO semantic_preferences VALUES(?,?,?)", [id.agent,id.externalID,preference.rawValue])
-        }
-        if preference == .disabled { try disableWatch(id) }
-    }
-
-    private func disableWatch(_ id: SessionID) throws {
-        try run("UPDATE semantic_watch SET enabled=0,revision=revision+1 WHERE agent=? AND external_id=? AND enabled=1", [id.agent,id.externalID])
-    }
-
-    private func enableWatch(_ id: SessionID, model: MemoryModelConfiguration) throws {
-        // Never reset the revision when toggling: an old in-flight completion must
-        // not acknowledge a newly enabled or retargeted subscription.
-        try run("INSERT INTO semantic_watch(agent,external_id,endpoint,model) VALUES(?,?,?,?) ON CONFLICT(agent,external_id) DO UPDATE SET enabled=1,endpoint=excluded.endpoint,model=excluded.model,revision=semantic_watch.revision+1,dirty=CASE WHEN semantic_watch.endpoint!=excluded.endpoint OR semantic_watch.model!=excluded.model THEN 1 ELSE semantic_watch.dirty END,failures=0,retry_at=0 WHERE semantic_watch.enabled=0 OR semantic_watch.endpoint!=excluded.endpoint OR semantic_watch.model!=excluded.model", [id.agent,id.externalID,model.endpoint,model.model])
-    }
-
-    /// Materialize effective policy without resetting clean jobs or retry timers.
-    func synchronizeMemoryUpdates(agents: Set<String>, model: MemoryModelConfiguration) throws {
-        try run("BEGIN IMMEDIATE")
-        do {
-            let preferences = try memoryUpdatePreferences()
-            var eligible: Set<SessionID> = []
-            for row in try rows("SELECT agent,external_id FROM sessions WHERE archived_at IS NULL AND stable_project_id IS NOT NULL AND message_count>0") {
-                let id = try SessionID(agent: row[0] ?? "", externalID: row[1] ?? "")
-                if (preferences[id] ?? .inherit).isEnabled(agentDefault: agents.contains(id.agent)) { eligible.insert(id) }
-            }
-            for row in try rows("SELECT agent,external_id FROM semantic_watch WHERE enabled=1") {
-                let id = try SessionID(agent: row[0] ?? "", externalID: row[1] ?? "")
-                if !eligible.contains(id) { try disableWatch(id) }
-            }
-            for id in eligible { try enableWatch(id, model: model) }
-            try run("COMMIT")
-        } catch { try? run("ROLLBACK"); throw error }
-    }
-
-    func watch(_ id: SessionID, model: MemoryModelConfiguration?) throws {
-        try setMemoryUpdatePreference(id, preference: model == nil ? .disabled : .enabled)
-        if let model { try enableWatch(id, model: model) }
-    }
-
-    func watched(_ model: MemoryModelConfiguration, due: Bool) throws -> [(SessionID, String)] {
-        let filter = due ? " AND w.dirty=1 AND w.retry_at<=unixepoch() AND s.archived_at IS NULL ORDER BY w.failures,w.rowid" : ""
-        return try rows("SELECT w.agent,w.external_id,w.revision FROM semantic_watch w JOIN sessions s USING(agent,external_id) WHERE w.enabled=1 AND w.endpoint=? AND w.model=?" + filter, [model.endpoint,model.model]).map {
-            (try SessionID(agent: $0[0] ?? "", externalID: $0[1] ?? ""), $0[2] ?? "0")
-        }
-    }
-
-    /// Count only net-new dialogue since the last saved checkpoint. Tool events,
-    /// metadata updates, and replayed UUIDs do not spend the automatic-call budget.
-    func pendingDialogueMessages(_ id: SessionID) throws -> Int {
-        let total = try count("SELECT COUNT(*) FROM messages WHERE agent=? AND external_id=? AND role IN ('user','assistant')", [id.agent,id.externalID])
-        let covered = Int(try text("SELECT dialogue_count FROM semantic_coverage WHERE agent=? AND external_id=? AND EXISTS (SELECT 1 FROM memories WHERE id=?)", [id.agent,id.externalID,"semantic-checkpoint|\(id.agent)|\(id.externalID)"]) ?? "") ?? 0
-        return max(0, total - covered)
-    }
-
-    func pendingMemoryExtractions(_ model: MemoryModelConfiguration, minimumNewMessages: Int) throws -> [(SessionID, String)] {
-        let threshold = max(1, minimumNewMessages)
-        return try watched(model, due: true).filter { id, _ in
-            // A partially completed failed job must finish even if its earlier
-            // successful batches reduced the remaining count below the threshold.
-            let failures = Int(try text("SELECT failures FROM semantic_watch WHERE agent=? AND external_id=?", [id.agent,id.externalID]) ?? "") ?? 0
-            if failures > 0 { return true }
-            return try pendingDialogueMessages(id) >= threshold
-        }
-    }
-
-    func finishWatch(_ id: SessionID, revision: String, success: Bool) throws {
-        let update = success ? "dirty=0,failures=0,retry_at=0" : "failures=failures+1,retry_at=unixepoch()+min(3600,30*(1<<min(failures,7)))"
-        try run("UPDATE semantic_watch SET " + update + " WHERE agent=? AND external_id=? AND revision=? AND enabled=1", [id.agent,id.externalID,revision])
-    }
-
-    func semanticPage(_ id: SessionID, offset: Int, limit: Int) throws -> [SessionMessage] {
-        try rows("SELECT message_id,role,content,timestamp FROM messages WHERE agent=? AND external_id=? AND role IN ('user','assistant') ORDER BY ordinal,message_id LIMIT ? OFFSET ?", [id.agent,id.externalID,String(limit),String(offset)]).map(Self.message(from:))
-    }
-
     private func prefixDigest(_ id: SessionID, count: Int) throws -> String {
         var hash = SHA256()
         var offset = 0
@@ -431,62 +341,20 @@ final class SessionStore {
         return hash.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
-    func memorySourceSnapshot(_ id: SessionID, through lastID: String) throws -> MemorySourceSnapshot {
-        guard let ordinal = try text("SELECT ordinal FROM messages WHERE agent=? AND external_id=? AND message_id=?", [id.agent,id.externalID,lastID]) else { throw CaptureError.invalid("Memory source missing") }
-        let size = try count("SELECT COUNT(*) FROM messages WHERE agent=? AND external_id=? AND (ordinal<? OR (ordinal=? AND message_id<=?))", [id.agent,id.externalID,ordinal,ordinal,lastID])
-        return MemorySourceSnapshot(count: size, lastID: lastID, digest: try prefixDigest(id, count: size))
-    }
-
-    func memoryCoverage(_ id: SessionID, includeWatch: Bool = true, model: MemoryModelConfiguration? = nil, minimumNewMessages: Int = AppSettings.defaultMemoryMessageThreshold) throws -> MemoryCoverage {
+    func memoryCoverage(_ id: SessionID) throws -> MemoryCoverage {
         let total = try count("SELECT COUNT(*) FROM messages WHERE agent=? AND external_id=?", [id.agent,id.externalID])
         let dialogue = try count("SELECT COUNT(*) FROM messages WHERE agent=? AND external_id=? AND role IN ('user','assistant')", [id.agent,id.externalID])
-        let pending = try pendingDialogueMessages(id)
-        let threshold = max(1, minimumNewMessages)
-        let watch = includeWatch ? try rows("SELECT dirty,failures,endpoint,model FROM semantic_watch WHERE agent=? AND external_id=? AND enabled=1", [id.agent,id.externalID]).first : nil
-        let automatic = watch.map { row in
-            if let model, row[2] != model.endpoint || row[3] != model.model { return "model_changed" }
-            return row[1] != "0" ? "retrying" : row[0] == "1" ? (pending >= threshold ? "pending" : "accumulating") : "idle"
-        } ?? "off"
         let row = try rows("SELECT covered_count,dialogue_count,last_message_id,prefix_digest,updated_at FROM semantic_coverage WHERE agent=? AND external_id=?", [id.agent,id.externalID]).first
-        let checkpoint = try text("SELECT content FROM memories WHERE id=?", ["semantic-checkpoint|\(id.agent)|\(id.externalID)"])
-        let hasLegacy = try count("SELECT COUNT(*) FROM memories WHERE agent=? AND external_id=? AND status='checkpoint'", [id.agent,id.externalID]) > 0
+        let checkpoint = try text("SELECT 1 FROM memories WHERE id=?", ["semantic-checkpoint|\(id.agent)|\(id.externalID)"])
+        let savedDialogue = Int(row?[1] ?? "") ?? 0
+        let pending = checkpoint == nil ? dialogue : max(0, dialogue - savedDialogue)
         guard let row, checkpoint != nil, let covered = row[0].flatMap(Int.init), covered <= total,
               try prefixDigest(id, count: covered) == row[3],
               try messages(id, offset: max(0, covered - 1), limit: 1).first?.id == row[2] else {
-            return MemoryCoverage(status: hasLegacy ? "unknown" : "missing", reason: row != nil ? "covered_source_changed" : hasLegacy ? "legacy_checkpoint_without_boundary" : "not_extracted", coveredMessages: 0, totalMessages: total, coveredDialogueMessages: 0, totalDialogueMessages: dialogue, lastCoveredMessageID: nil, updatedAt: nil, pendingDialogueMessages: pending, minimumNewMessages: threshold, autoUpdate: automatic)
+            let hasLegacy = try text("SELECT 1 FROM memories WHERE agent=? AND external_id=? AND status='checkpoint' LIMIT 1", [id.agent, id.externalID]) != nil
+            return MemoryCoverage(status: hasLegacy ? "unknown" : "missing", reason: row != nil ? "covered_source_changed" : hasLegacy ? "legacy_checkpoint_without_boundary" : "not_extracted", coveredMessages: 0, totalMessages: total, coveredDialogueMessages: 0, totalDialogueMessages: dialogue, lastCoveredMessageID: nil, updatedAt: nil, pendingDialogueMessages: pending, minimumNewMessages: 20, autoUpdate: "off")
         }
-        return MemoryCoverage(status: covered == total ? "current" : "stale", reason: covered == total ? "up_to_date" : "new_source_messages", coveredMessages: covered, totalMessages: total, coveredDialogueMessages: Int(row[1] ?? "") ?? 0, totalDialogueMessages: dialogue, lastCoveredMessageID: row[2], updatedAt: row[4].flatMap(Int64.init), pendingDialogueMessages: pending, minimumNewMessages: threshold, autoUpdate: automatic)
-    }
-
-    func cachedCheckpoint(_ id: SessionID, offset: Int, digest: String) throws -> String? {
-        try text("SELECT checkpoint FROM semantic_batches WHERE agent=? AND external_id=? AND position=? AND digest=?", [id.agent,id.externalID,String(offset),digest])
-    }
-
-    func saveSemanticMemory(_ result: SemanticMemoryExtraction, session id: SessionID, expected: [SessionMessage], offset: Int = 0, digest: String? = nil, sourceSnapshot: MemorySourceSnapshot? = nil) throws {
-        try run("BEGIN IMMEDIATE")
-        do {
-            guard let summary = try summary(id), let project = summary.stableProjectID else { throw CaptureError.invalid("Session has no project") }
-            let current = try semanticPage(id, offset: offset, limit: expected.count)
-            guard current == expected else { throw CaptureError.invalid("Conversation changed during extraction; retry") }
-            guard let last = expected.last else { throw CaptureError.invalid("Empty memory batch") }
-            let snapshot = try memorySourceSnapshot(id, through: last.id)
-            if let sourceSnapshot, sourceSnapshot != snapshot { throw CaptureError.invalid("Covered conversation changed during extraction; retry") }
-            let allowed = Set(expected.filter { $0.role == .user }.map(\.id))
-            for candidate in result.candidates {
-                guard allowed.contains(candidate.sourceMessageID) else { throw CaptureError.invalid("Invalid memory source") }
-                let key = [id.agent,id.externalID,candidate.sourceMessageID,candidate.kind,candidate.content].joined(separator: "\u{0}")
-                let hash = SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined()
-                try run("INSERT OR IGNORE INTO memories(id,stable_project_id,agent,external_id,kind,content,updated_at,status,source_message_id,scope) VALUES(?,?,?,?,?,?,?,'candidate',?,'session')", [hash,project,id.agent,id.externalID,candidate.kind,candidate.content,String(summary.lastActivity),candidate.sourceMessageID])
-            }
-            let checkpointID = "semantic-checkpoint|\(id.agent)|\(id.externalID)"
-            try run("INSERT INTO memories(id,stable_project_id,agent,external_id,kind,content,updated_at,status,scope) VALUES(?,?,?,?,?,?,?,'checkpoint','session') ON CONFLICT(id) DO UPDATE SET content=excluded.content,updated_at=excluded.updated_at,stable_project_id=excluded.stable_project_id", [checkpointID,project,id.agent,id.externalID,"summary",result.checkpoint,String(summary.lastActivity)])
-            let generatedAt = String(Int64(Date().timeIntervalSince1970 * 1000))
-            try run("INSERT OR REPLACE INTO semantic_coverage VALUES(?,?,?,?,?,?,?)", [id.agent,id.externalID,String(snapshot.count),String(offset + expected.count),snapshot.lastID,snapshot.digest,generatedAt])
-            if let digest {
-                try run("INSERT OR REPLACE INTO semantic_batches VALUES(?,?,?,?,?)", [id.agent,id.externalID,String(offset),digest,result.checkpoint])
-            }
-            try run("COMMIT")
-        } catch { try? run("ROLLBACK"); throw error }
+        return MemoryCoverage(status: covered == total ? "current" : "stale", reason: covered == total ? "up_to_date" : "new_source_messages", coveredMessages: covered, totalMessages: total, coveredDialogueMessages: savedDialogue, totalDialogueMessages: dialogue, lastCoveredMessageID: row[2], updatedAt: row[4].flatMap(Int64.init), pendingDialogueMessages: pending, minimumNewMessages: 20, autoUpdate: "off")
     }
 
     func list(project: String? = nil, limit: Int = 200) throws -> [SessionSummary] {
@@ -704,9 +572,10 @@ final class SessionStore {
                 // Preserve the prior project-wide behavior only for already confirmed records.
                 try run("UPDATE memories SET scope='project' WHERE status='confirmed'")
             }
+            // Keep the original schema for existing databases and older helpers.
+            // Capture no longer schedules work in these legacy tables.
             if version < 11 {
                 try run("CREATE TABLE IF NOT EXISTS memory_jobs(agent TEXT NOT NULL, external_id TEXT NOT NULL, PRIMARY KEY(agent,external_id))")
-                try run("INSERT OR IGNORE INTO memory_jobs(agent, external_id) SELECT agent, external_id FROM sessions WHERE stable_project_id IS NOT NULL")
             }
             if version < 8 { try run("PRAGMA user_version = 8") }
             if version < 9 { try run("PRAGMA user_version = 9") }
@@ -863,22 +732,7 @@ final class SessionStore {
     private func error() -> CaptureError { .invalid(String(cString: sqlite3_errmsg(db))) }
 }
 
-
 extension SessionStore {
-    func conflictTargets(_ candidate: ProjectMemory) throws -> [ProjectMemory] {
-        try rows("""
-            SELECT kind,agent,external_id,content,updated_at,stable_project_id,id,status,source_message_id,scope
-            FROM memories WHERE status='confirmed' AND kind=? AND id!=?
-            AND (scope='global' OR (stable_project_id=? AND
-                (scope='project' OR (scope='session' AND agent=? AND external_id=?))))
-            ORDER BY id
-            """, [candidate.kind,candidate.id,candidate.stableProjectID,candidate.agent,candidate.externalID]).compactMap(Self.memory(from:))
-    }
-
-    func hasConflictCheck(_ digest: String) throws -> Bool {
-        try count("SELECT count(*) FROM memory_conflict_checks WHERE digest=?", [digest]) > 0
-    }
-
     func memoryConflicts() throws -> [MemoryConflict] {
         try rows("""
             SELECT c.candidate_id,c.confirmed_id,c.reason,c.relation FROM memory_conflicts c
@@ -892,24 +746,5 @@ extension SessionStore {
 
     func dismissConflict(_ conflict: MemoryConflict) throws {
         try run("UPDATE memory_conflicts SET dismissed=1 WHERE candidate_id=? AND confirmed_id=?", [conflict.candidateID,conflict.confirmedID])
-    }
-
-    func saveConflicts(_ conflicts: [MemoryConflict], candidate: ProjectMemory, targets: [ProjectMemory], digest: String) throws {
-        try run("BEGIN IMMEDIATE")
-        do {
-            let current = try memories(agent: candidate.agent, externalID: candidate.externalID).first { $0.id == candidate.id }
-            let available = try conflictTargets(candidate)
-            guard current == candidate, targets.allSatisfy({ available.contains($0) }) else {
-                throw CaptureError.invalid("Memory changed during conflict review; retry")
-            }
-            for conflict in conflicts {
-                guard conflict.candidateID == candidate.id, targets.contains(where: { $0.id == conflict.confirmedID }) else {
-                    throw CaptureError.invalid("Invalid conflict source")
-                }
-                try run("INSERT INTO memory_conflicts(candidate_id,confirmed_id,reason,relation) VALUES(?,?,?,?) ON CONFLICT(candidate_id,confirmed_id) DO UPDATE SET reason=excluded.reason,relation=excluded.relation", [conflict.candidateID,conflict.confirmedID,conflict.reason,conflict.relation])
-            }
-            try run("INSERT OR IGNORE INTO memory_conflict_checks VALUES(?)", [digest])
-            try run("COMMIT")
-        } catch { try? run("ROLLBACK"); throw error }
     }
 }

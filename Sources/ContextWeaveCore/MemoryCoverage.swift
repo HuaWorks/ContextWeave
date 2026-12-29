@@ -11,16 +11,11 @@ public struct MemoryCoverage: Codable, Sendable, Equatable {
     public let lastCoveredMessageID: String?
     public let updatedAt: Int64?
     public let pendingDialogueMessages: Int
+    /// Retained for previously deployed MCP clients. No extraction is scheduled.
     public let minimumNewMessages: Int
-    public let autoUpdate: String // off, accumulating, pending, retrying, idle, model_changed
+    public let autoUpdate: String
     public var uncoveredMessages: Int { max(0, totalMessages - coveredMessages) }
     public var inputScope: String { "user_and_assistant_text; tool messages inside the source boundary are not summarized" }
-}
-
-struct MemorySourceSnapshot: Equatable {
-    let count: Int
-    let lastID: String
-    let digest: String
 }
 
 public struct MemoryCatchUp: Encodable, Sendable {
@@ -31,17 +26,4 @@ public struct MemoryCatchUp: Encodable, Sendable {
     public let latestMessages: [SessionMessage]
     public let truncatedMessageIDs: [String]
     public let instructions: String
-}
-
-/// Missing preference means inherit, including sessions captured in the future.
-public enum MemoryUpdatePreference: String, Codable, Sendable, CaseIterable {
-    case inherit, enabled, disabled
-
-    public func isEnabled(agentDefault: Bool) -> Bool {
-        switch self {
-        case .inherit: agentDefault
-        case .enabled: true
-        case .disabled: false
-        }
-    }
 }

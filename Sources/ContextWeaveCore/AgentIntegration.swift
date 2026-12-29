@@ -57,7 +57,7 @@ public enum AgentIntegration {
 }
 
 extension AgentIntegration {
-    /// Cursor and Antigravity use JSON rather than the marked TOML/YAML blocks used by Codex and DSH.
+    /// Claude Code, Cursor and Antigravity use JSON rather than the marked TOML/YAML blocks used by Codex and DSH.
     /// The environment marker identifies only registrations created by ContextWeave.
     public static func claudeStatus(home: URL) -> AgentConnectionStatus {
         jsonStatus(agent: "claude", label: "Claude Code", url: home.appendingPathComponent(".claude.json"))
@@ -75,7 +75,7 @@ extension AgentIntegration {
         try jsonConfiguration(current, executable: executable, label: "Cursor")
     }
 
-    /// JSON shown in the manual setup section for Cursor.
+    /// Standalone JSON for manual Cursor registration.
     public static func cursorSnippet(executable: String) -> String {
         (try? cursorConfiguration("", executable: executable)) ?? ""
     }
@@ -92,7 +92,7 @@ extension AgentIntegration {
         try jsonConfiguration(current, executable: executable, label: "Antigravity")
     }
 
-    /// JSON shown in the manual setup section for Antigravity.
+    /// Standalone JSON for manual Antigravity registration.
     public static func antigravitySnippet(executable: String) -> String {
         (try? antigravityConfiguration("", executable: executable)) ?? ""
     }

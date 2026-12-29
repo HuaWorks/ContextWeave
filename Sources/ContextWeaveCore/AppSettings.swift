@@ -23,10 +23,6 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var language: LanguagePreference
     /// GUI-only preference; the MCP helper ignores it.
     public var notificationsEnabled: Bool
-    public var memoryModel: MemoryModelConfiguration
-    /// Agent defaults; individual session overrides live with the session database.
-    public var memoryAutoUpdateAgents: Set<String>
-    public var memoryAutoUpdateMessageThreshold: Int
     /// API accounts whose keys live in the Keychain. Local Claude and Codex logins are not stored here.
     public var apiAccounts: [ManagedAPIAccount]
     /// Provider chosen for each agent. The API key lives in the Keychain, not here.
@@ -35,9 +31,6 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var disabledAgents: Set<String>
     /// Enabled agents hidden from the rail and filter chips. They still capture.
     public var hiddenAgents: Set<String>
-
-    public static let defaultMemoryMessageThreshold = 20
-    public static let memoryMessageThresholdChoices = [10, 20, 40]
 
     public static let defaultScanIntervalSeconds = 300
     public static let scanIntervalChoices = [15, 30, 60, 300, 900, 1800]
@@ -54,9 +47,6 @@ public struct AppSettings: Codable, Equatable, Sendable {
         appearance: AppearancePreference = .system,
         language: LanguagePreference = .system,
         notificationsEnabled: Bool = true,
-        memoryModel: MemoryModelConfiguration = MemoryModelConfiguration(),
-        memoryAutoUpdateAgents: Set<String> = [],
-        memoryAutoUpdateMessageThreshold: Int = AppSettings.defaultMemoryMessageThreshold,
         apiAccounts: [ManagedAPIAccount] = [],
         agentProviders: [String: AgentProviderProfile] = [:],
         disabledAgents: Set<String> = [],
@@ -73,9 +63,6 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.appearance = appearance
         self.language = language
         self.notificationsEnabled = notificationsEnabled
-        self.memoryModel = memoryModel
-        self.memoryAutoUpdateAgents = memoryAutoUpdateAgents
-        self.memoryAutoUpdateMessageThreshold = Self.memoryMessageThresholdChoices.contains(memoryAutoUpdateMessageThreshold) ? memoryAutoUpdateMessageThreshold : Self.defaultMemoryMessageThreshold
         self.apiAccounts = apiAccounts
         self.agentProviders = agentProviders
         self.disabledAgents = disabledAgents
@@ -83,7 +70,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case claudeProjectsPath, codexSessionsPath, dshSessionsPath, cursorUserPath, antigravityPath, databasePath, watchAutomatically, scanIntervalSeconds, appearance, language, notificationsEnabled, memoryModel, memoryAutoUpdateAgents, memoryAutoUpdateMessageThreshold, apiAccounts, agentProviders, disabledAgents, hiddenAgents
+        case claudeProjectsPath, codexSessionsPath, dshSessionsPath, cursorUserPath, antigravityPath, databasePath, watchAutomatically, scanIntervalSeconds, appearance, language, notificationsEnabled, apiAccounts, agentProviders, disabledAgents, hiddenAgents
     }
 
     /// Missing or unknown keys fall back to defaults so older files stay readable.
@@ -103,10 +90,6 @@ public struct AppSettings: Codable, Equatable, Sendable {
         let language = try container.decodeIfPresent(String.self, forKey: .language)
         self.language = language.flatMap(LanguagePreference.init(rawValue:)) ?? .system
         notificationsEnabled = try container.decodeIfPresent(Bool.self, forKey: .notificationsEnabled) ?? true
-        memoryAutoUpdateAgents = try container.decodeIfPresent(Set<String>.self, forKey: .memoryAutoUpdateAgents) ?? []
-        let threshold = try container.decodeIfPresent(Int.self, forKey: .memoryAutoUpdateMessageThreshold) ?? Self.defaultMemoryMessageThreshold
-        memoryAutoUpdateMessageThreshold = Self.memoryMessageThresholdChoices.contains(threshold) ? threshold : Self.defaultMemoryMessageThreshold
-        memoryModel = try container.decodeIfPresent(MemoryModelConfiguration.self, forKey: .memoryModel) ?? MemoryModelConfiguration()
         apiAccounts = try container.decodeIfPresent([ManagedAPIAccount].self, forKey: .apiAccounts) ?? []
         agentProviders = try container.decodeIfPresent([String: AgentProviderProfile].self, forKey: .agentProviders) ?? [:]
         disabledAgents = try container.decodeIfPresent(Set<String>.self, forKey: .disabledAgents) ?? []

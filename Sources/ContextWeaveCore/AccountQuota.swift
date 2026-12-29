@@ -402,16 +402,16 @@ public enum APIAccountKeychain {
             item[kSecValueData as String] = data
             item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
             let added = SecItemAdd(item as CFDictionary, nil)
-            guard added == errSecSuccess else { throw ModelConfigurationError.keychain(added) }
+            guard added == errSecSuccess else { throw KeychainError(added) }
         } else if updated != errSecSuccess {
-            throw ModelConfigurationError.keychain(updated)
+            throw KeychainError(updated)
         }
     }
 
     public static func remove(id: UUID) throws {
         let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: id.uuidString]
         let status = SecItemDelete(query as CFDictionary)
-        guard status == errSecSuccess || status == errSecItemNotFound else { throw ModelConfigurationError.keychain(status) }
+        guard status == errSecSuccess || status == errSecItemNotFound else { throw KeychainError(status) }
     }
 
     private static func copy(account: String) throws -> String? {
@@ -420,7 +420,7 @@ public enum APIAccountKeychain {
         let status = SecItemCopyMatching(query as CFDictionary, &result)
         if status == errSecItemNotFound { return nil }
         guard status == errSecSuccess, let data = result as? Data, let value = String(data: data, encoding: .utf8) else {
-            throw ModelConfigurationError.keychain(status)
+            throw KeychainError(status)
         }
         return value
     }
@@ -514,7 +514,7 @@ enum ClaudeLoginKeychain {
         var result: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
         if status == errSecItemNotFound { return nil }
-        guard status == errSecSuccess, let data = result as? Data else { throw ModelConfigurationError.keychain(status) }
+        guard status == errSecSuccess, let data = result as? Data else { throw KeychainError(status) }
         return data
     }
 }

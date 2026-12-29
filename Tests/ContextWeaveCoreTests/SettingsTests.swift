@@ -4,6 +4,19 @@ import XCTest
 final class SettingsTests: XCTestCase {
     private let home = URL(fileURLWithPath: "/Users/example")
 
+    func testRetiredModelSettingsAreIgnoredAndExcludedOnSave() throws {
+        let json = Data(#"{"databasePath":"old.sqlite","watchAutomatically":false,"memoryModel":{"model":"old"},"memoryAutoUpdateAgents":["codex"],"memoryAutoUpdateMessageThreshold":10}"#.utf8)
+        let settings = try JSONDecoder().decode(AppSettings.self, from: json)
+        XCTAssertEqual(settings.databasePath, "old.sqlite")
+        XCTAssertFalse(settings.watchAutomatically)
+        let saved = try JSONEncoder().encode(settings)
+        let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: saved) as? [String: Any])
+        XCTAssertNil(fields["memoryModel"])
+        XCTAssertNil(fields["memoryAutoUpdateAgents"])
+        XCTAssertNil(fields["memoryAutoUpdateMessageThreshold"])
+        XCTAssertEqual(try JSONDecoder().decode(AppSettings.self, from: saved), settings)
+    }
+
     func testDefaultsUseEnvironmentHomesThenHome() {
         let resolved = AppSettings().resolvedPaths(
             environment: ["CODEX_HOME": "/opt/codex", "DSH_HOME": "~/dsh-home", "ANTIGRAVITY_HOME": "~/agy-home"],
