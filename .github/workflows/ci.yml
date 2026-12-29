@@ -21,3 +21,15 @@ jobs:
         run: swift test
       - name: Exercise MCP fault recovery
         run: python3 scripts/test-mcp-resilience.py
+      - name: Verify Apple silicon packaging on Intel for release changes
+        if: github.event_name == 'pull_request'
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          CONTEXTWEAVE_ARCH: arm64
+        run: |
+          git fetch --depth=1 origin "$BASE_SHA"
+          if ! git diff --quiet "$BASE_SHA" HEAD -- scripts/build-app.sh scripts/package-dmg.sh .github/workflows/release.yml; then
+            ./scripts/package-dmg.sh
+            hdiutil verify dist/ContextWeave-*-macOS-arm64-unsigned.dmg
+          fi

@@ -7,7 +7,7 @@
 3. **Push a release tag.** When a group of changes is ready to ship, tag the exact tested commit, even if more changes have since landed on `main`. The tag triggers the signed DMG build and Apple notarization submission. After Apple accepts it, resume the workflow to staple the ticket and create the GitHub Release draft.
 4. **Publish the stable release.** Review the draft and publish it as the latest stable release. The draft must include the signed appcast before publication. Manual installation and Sparkle updates use the same final, notarized DMG from GitHub Releases.
 
-Stable tags use `vMAJOR.MINOR.PATCH` and must point to a commit reachable from `main`. Pushing a tag builds and tests the app on macOS, signs the runner-architecture DMG, and submits it to Apple. Resume that submission to generate the notarized package and create its draft GitHub Release.
+Stable tags use `vMAJOR.MINOR.PATCH` and must point to a commit reachable from `main`. Pushing a tag builds and tests the app on macOS, signs the arm64 DMG, and submits it to Apple. Resume that submission to generate the notarized package and create its draft GitHub Release.
 
 In GitHub repository settings, create the `macos-release` environment and configure its secrets:
 
@@ -26,6 +26,8 @@ Restrict the release environment to the trusted `main` branch and release tags.
 2. Run the same workflow on `main` with `resume_run_id` set to the original submission run ID. While Apple reports **In Progress**, the check exits and the original artifact remains available for another check. If Apple accepts the submission, the workflow staples and verifies the ticket, generates the final SHA-256 checksum, and uploads `signed-macos-package`. A submission originally built from a release tag also creates a draft GitHub Release if one does not exist. Resume before the original artifact expires.
 
 The default manual run with neither input set produces an unsigned development package, which Gatekeeper may block. Manual test packages use the local Sparkle feed.
+
+If GitHub cannot assign a hosted ARM runner and the package job never starts, run **Release draft** on main with only the existing tag in **retry_tag**. This uses an Intel runner to build both executables for arm64, checks their architecture, and follows the same signing and notarization steps. Recovery requires the tagged sources, tests and package files to match main. Do not move the tag. Use the recovery run ID for the resume step, leaving retry_tag empty. The resume and legacy feed jobs run on Intel and verify the arm64 package without launching it.
 
 To start a release, replace `<tested-commit-sha>` with the commit SHA from the test DMG run and choose the version:
 

@@ -9,6 +9,9 @@ on:
         description: Sign and submit a test DMG to Apple
         type: boolean
         default: false
+      retry_tag:
+        description: Existing stable tag to package on Intel for arm64 if the hosted ARM job could not start
+        type: string
       resume_run_id:
         description: Original submission run ID (leave blank to build a new DMG)
         type: string
@@ -17,16 +20,32 @@ permissions:
 jobs:
   package:
     if: github.event_name == 'push' || (github.ref == 'refs/heads/main' && inputs.resume_run_id == '')
-    runs-on: macos-15
-    environment: ${{ (github.event_name == 'push' || inputs.signed) && 'macos-release' || 'macos-test' }}
+    runs-on: ${{ inputs.retry_tag && 'macos-15-intel' || 'macos-15' }}
+    environment: ${{ (github.event_name == 'push' || inputs.signed || inputs.retry_tag != '') && 'macos-release' || 'macos-test' }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
       - name: Validate release tag
         id: version
+        env:
+          RETRY_TAG: ${{ inputs.retry_tag }}
+          GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
+          if [[ -n "$RETRY_TAG" ]]; then
+            [[ "$RETRY_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+            tag_sha=$(git rev-parse --verify "refs/tags/$RETRY_TAG^{commit}")
+            git merge-base --is-ancestor "$tag_sha" "$GITHUB_SHA"
+            # Recovery may change packaging, never the tagged app or its dependencies.
+            git diff --exit-code "$tag_sha" "$GITHUB_SHA" -- Sources Tests Package.swift Package.resolved
+            if gh release view "$RETRY_TAG" >/dev/null 2>&1; then
+              echo "Release already exists" >&2
+              exit 1
+            fi
+            echo "version=${RETRY_TAG#v}" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
             echo 'version=0.0.0' >> "$GITHUB_OUTPUT"
             exit 0
@@ -42,15 +61,17 @@ jobs:
           swift build
           swift test
       - name: Build unsigned test package
-        if: github.event_name == 'workflow_dispatch' && !inputs.signed
+        if: github.event_name == 'workflow_dispatch' && !inputs.signed && inputs.retry_tag == ''
         env:
           CONTEXTWEAVE_VERSION: ${{ steps.version.outputs.version }}
           CONTEXTWEAVE_BUILD_NUMBER: ${{ github.run_number }}
         run: ./scripts/package-dmg.sh
       - name: Sign DMG and submit to Apple
-        if: github.event_name == 'push' || inputs.signed
+        if: github.event_name == 'push' || inputs.signed || inputs.retry_tag != ''
         env:
-          CONTEXTWEAVE_PUBLIC_UPDATES: ${{ github.event_name == 'push' && '1' || '0' }}
+          CONTEXTWEAVE_ARCH: arm64
+          CONTEXTWEAVE_PUBLIC_UPDATES: ${{ (github.event_name == 'push' || inputs.retry_tag != '') && '1' || '0' }}
+          SOURCE_REF: ${{ inputs.retry_tag || github.ref_name }}
           CONTEXTWEAVE_VERSION: ${{ steps.version.outputs.version }}
           CONTEXTWEAVE_BUILD_NUMBER: ${{ github.run_number }}
           MACOS_CERTIFICATE_BASE64: ${{ secrets.MACOS_CERTIFICATE_BASE64 }}
@@ -84,14 +105,14 @@ jobs:
           unset MACOS_CERTIFICATE_BASE64 MACOS_CERTIFICATE_PASSWORD
           rm -f "$p12"
           ./scripts/package-dmg.sh
-          printf '%s\n' "$GITHUB_REF_NAME" > dist/notarization-pending/source-ref
+          printf '%s\n' "$SOURCE_REF" > dist/notarization-pending/source-ref
           {
             echo '### DMG submitted to Apple'
             printf 'Submission ID: `%s`\n\n' "$(cat dist/notarization-pending/submission-id)"
             printf 'Run this workflow on main with resume_run_id set to `%s`.\n' "$GITHUB_RUN_ID"
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Upload unsigned test package
-        if: github.event_name == 'workflow_dispatch' && !inputs.signed
+        if: github.event_name == 'workflow_dispatch' && !inputs.signed && inputs.retry_tag == ''
         uses: actions/upload-artifact@v4
         with:
           name: unsigned-macos-package
@@ -100,7 +121,7 @@ jobs:
             dist/*.sha256
           if-no-files-found: error
       - name: Preserve signed DMG and submission ID
-        if: github.event_name == 'push' || inputs.signed
+        if: github.event_name == 'push' || inputs.signed || inputs.retry_tag != ''
         uses: actions/upload-artifact@v4
         with:
           name: notarization-pending
@@ -109,7 +130,7 @@ jobs:
 
   resume:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.resume_run_id != ''
-    runs-on: macos-15
+    runs-on: macos-15-intel
     environment: macos-release
     concurrency:
       group: notarization-resume-${{ inputs.resume_run_id }}
@@ -142,14 +163,20 @@ jobs:
           ' <<< "$run" > /dev/null
           gh run download "$SOURCE_RUN" --repo "$GITHUB_REPOSITORY" \
             --name notarization-pending --dir pending
-          if [[ "$(jq -r .event <<< "$run")" == push ]]; then
-            tag=$(cat pending/source-ref)
+          tag=$(cat pending/source-ref)
+          if [[ "$(jq -r .event <<< "$run")" == push || "$tag" != main ]]; then
             if [[ ! "$tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
               echo 'Expected a stable release tag in the source artifact.' >&2
               exit 1
             fi
             sha=$(jq -r .head_sha <<< "$run")
-            [[ "$(git rev-parse --verify "refs/tags/$tag^{commit}")" == "$sha" ]]
+            tag_sha=$(git rev-parse --verify "refs/tags/$tag^{commit}")
+            if [[ "$(jq -r .event <<< "$run")" == push ]]; then
+              [[ "$tag_sha" == "$sha" ]]
+            else
+              git merge-base --is-ancestor "$tag_sha" "$sha"
+              git diff --exit-code "$tag_sha" "$sha" -- Sources Tests Package.swift Package.resolved
+            fi
             git merge-base --is-ancestor "$sha" "$GITHUB_SHA"
             echo "tag=$tag" >> "$GITHUB_OUTPUT"
           fi

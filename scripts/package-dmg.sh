@@ -13,7 +13,7 @@ if [ "${CONTEXTWEAVE_PUBLIC_UPDATES:-0}" = 1 ]; then
         }
     done
 fi
-arch=$(uname -m)
+arch=${CONTEXTWEAVE_ARCH:-$(uname -m)}
 case "$arch" in arm64|x86_64) ;; *) echo "Unsupported architecture: $arch" >&2; exit 1;; esac
 staging=$(mktemp -d "${TMPDIR:-/tmp}/contextweave-dmg.XXXXXX")
 trap 'rm -rf "$staging"' EXIT HUP INT TERM
