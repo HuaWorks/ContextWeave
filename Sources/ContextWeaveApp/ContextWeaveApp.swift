@@ -21,9 +21,10 @@ struct ContextWeaveApp: App {
             ContentView()
                 .environmentObject(settings)
                 .environmentObject(model)
+                .environmentObject(updates)
                 .environment(\.locale, AppLanguage.locale(for: settings.settings.language))
                 .contextWeaveAppearance(settings.settings.appearance)
-                .frame(minWidth: 1040, idealWidth: 1280, minHeight: 680, idealHeight: 800)
+                .frame(minWidth: 1200, idealWidth: 1280, minHeight: 680, idealHeight: 800)
         }
         .defaultSize(width: 1280, height: 800)
         .commands {
@@ -33,27 +34,18 @@ struct ContextWeaveApp: App {
                 }
                 .disabled(!updates.canCheckForUpdates)
             }
-        }
-
-        Settings {
-            SettingsView()
-                .environmentObject(settings)
-                .environmentObject(model)
-                .environmentObject(updates)
-                .environment(\.locale, AppLanguage.locale(for: settings.settings.language))
-                .contextWeaveAppearance(settings.settings.appearance)
+            CommandGroup(replacing: .appSettings) {
+                Button(AppLanguage.text("settings.open")) {
+                    NotificationCenter.default.post(name: .contextWeaveOpenSettings, object: nil)
+                }
+                .keyboardShortcut(",", modifiers: .command)
+            }
         }
     }
 }
 
-@MainActor
-enum SettingsWindow {
-    /// SwiftUI's Settings scene is opened through AppKit on macOS 13, where `openSettings` is unavailable.
-    static func open() {
-        NSApp.activate(ignoringOtherApps: true)
-        if NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil) { return }
-        NSApp.sendAction(Selector(("showPreferencesWindow:")), to: nil, from: nil)
-    }
+extension Notification.Name {
+    static let contextWeaveOpenSettings = Notification.Name("contextweave.openSettings")
 }
 
 enum WindowSizing {

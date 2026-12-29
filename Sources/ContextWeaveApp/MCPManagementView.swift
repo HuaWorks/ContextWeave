@@ -27,13 +27,33 @@ enum SideTool: String, CaseIterable, Identifiable {
 
 struct MCPManagementPage: View {
     @EnvironmentObject private var store: SettingsStore
-    @State private var servers: [MCPServerListing] = []
-    @State private var pendingSync: MCPServerListing?
-    @State private var feedback: String?
-    @State private var failed = false
+    @State private var definitions: [String: [String: MCPServerDefinition]] = [:]
+    @State private var catalog: [String: MCPServerDefinition] = [:]
+    @State private var installedAgents: Set<String>?
+    @State private var feedback: MCPMatrixFeedback?
+    @State private var hoveredKey: String?
 
-    private var visible: [MCPServerListing] {
-        servers.filter { store.settings.agentEnabled($0.agent) }
+    private static let agentColumn: CGFloat = 104
+
+    private var files: [(agent: String, url: URL)] {
+        [
+            ("codex", AppPaths.codexHome.appendingPathComponent("config.toml")),
+            ("dsh", AppPaths.dshHome.appendingPathComponent("cordis.patch.yml")),
+            ("cursor", AppPaths.cursorHome.appendingPathComponent("mcp.json")),
+            ("antigravity", AppPaths.antigravityConfigHome.appendingPathComponent("mcp_config.json")),
+            ("claude", ClaudePaths().configuration)
+        ]
+    }
+
+    private var enabledAgents: [String] {
+        let installed = installedAgents ?? []
+        return HandoffService.supportedAgents.filter {
+            installed.contains($0) && store.settings.agentShown($0)
+        }
+    }
+
+    private var names: [String] {
+        catalog.keys.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
     }
 
     var body: some View {
@@ -44,24 +64,19 @@ struct MCPManagementPage: View {
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-                if visible.isEmpty {
-                    Text(AppLanguage.text("settings.mcp.empty"))
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                } else {
-                    VStack(spacing: 0) {
-                        ForEach(visible) { server in
-                            if server.id != visible.first?.id { Divider() }
-                            serverRow(server)
-                        }
+                if installedAgents != nil {
+                    if enabledAgents.isEmpty {
+                        notice(AppLanguage.text("settings.mcp.noAgents"))
+                    } else if names.isEmpty {
+                        notice(AppLanguage.text("settings.mcp.empty"))
+                    } else {
+                        matrix
                     }
-                    .background(Weave.card)
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
                 if let feedback {
-                    Text(feedback)
+                    Text(feedback.text)
                         .font(.system(.caption, design: .monospaced))
-                        .foregroundStyle(failed ? Color.red : Color.secondary)
+                        .foregroundStyle(feedback.isError ? Color.red : Color.secondary)
                         .textSelection(.enabled)
                 }
             }
@@ -70,90 +85,185 @@ struct MCPManagementPage: View {
         }
         .background(Weave.canvas)
         .task { reload() }
-        .confirmationDialog(
-            Text(AppLanguage.text("settings.mcp.syncTitle")),
-            isPresented: Binding(get: { pendingSync != nil }, set: { if !$0 { pendingSync = nil } }),
-            titleVisibility: .visible
-        ) {
-            Button(AppLanguage.text("settings.mcp.sync")) { syncPending() }
-            Button(AppLanguage.text("settings.cancel"), role: .cancel) {}
-        } message: {
-            Text(AppLanguage.text("settings.mcp.syncMessage"))
-        }
+        .onChange(of: store.settings) { _ in reload() }
     }
 
-    private func serverRow(_ server: MCPServerListing) -> some View {
-        HStack(alignment: .center, spacing: 12) {
-            AgentMark(agent: server.agent, size: 28)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(server.name).font(.headline)
-                Text(HandoffModel.agentName(server.agent))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                if !server.summary.isEmpty {
-                    Text(server.summary)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-            }
-            Spacer()
-            if ["claude", "cursor", "antigravity"].contains(server.agent) {
-                Button(AppLanguage.text("settings.mcp.sync")) { pendingSync = server }
-                    .controlSize(.small)
+    private var matrix: some View {
+        VStack(spacing: 0) {
+            matrixHeader
+            Divider()
+            ForEach(names, id: \.self) { name in
+                matrixRow(name)
+                if name != names.last { Divider() }
             }
         }
-        .padding(12)
+        .background(Weave.card)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Weave.line))
+    }
+
+    private var matrixHeader: some View {
+        HStack(spacing: 0) {
+            Text(AppLanguage.text("settings.mcp.server"))
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(Weave.muted)
+                .padding(.leading, 16)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            ForEach(enabledAgents, id: \.self) { agent in
+                VStack(spacing: 4) {
+                    AgentMark(agent: agent, size: 22)
+                    Text(HandoffModel.agentName(agent))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Weave.ink)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                }
+                .frame(width: Self.agentColumn)
+            }
+        }
+        .padding(.vertical, 10)
+        .background(Weave.canvas.opacity(0.45))
+    }
+
+    private func matrixRow(_ name: String) -> some View {
+        let definition = catalog[name]
+        let configured = enabledAgents.filter { definitions[$0]?[name] != nil }.count
+        return HStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(name)
+                    .font(.body.weight(.medium))
+                    .lineLimit(1)
+                HStack(spacing: 6) {
+                    if let summary = definition?.config.summary, !summary.isEmpty {
+                        Text(summary)
+                            .font(.system(.caption, design: .monospaced))
+                            .foregroundStyle(Weave.muted)
+                            .lineLimit(1)
+                    }
+                    Text(String(format: AppLanguage.text("settings.mcp.configuredCount"), configured, enabledAgents.count))
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(Weave.muted)
+                }
+            }
+            .padding(.leading, 16)
+            .padding(.trailing, 12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            ForEach(enabledAgents, id: \.self) { agent in
+                checkbox(agent: agent, name: name)
+            }
+        }
+        .padding(.vertical, 9)
+    }
+
+    private func checkbox(agent: String, name: String) -> some View {
+        let key = "\(agent)|\(name)"
+        let isOn = definitions[agent]?[name] != nil
+        let supported = Self.isSupportedName(name, agent: agent)
+        return Button {
+            toggle(agent: agent, name: name)
+        } label: {
+            Image(systemName: isOn ? "checkmark.square.fill" : "square")
+                .font(.system(size: 17, weight: .medium))
+                .foregroundStyle(isOn ? Weave.thread : (supported ? Weave.muted : Weave.muted.opacity(0.35)))
+                .frame(width: 34, height: 34)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(hoveredKey == key ? Weave.sidebar.opacity(0.6) : Color.clear)
+                )
+                .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .disabled(!supported)
+        .frame(width: Self.agentColumn)
+        .help(Text(cellHelp(agent: agent, name: name, isOn: isOn)))
+        .onHover { hovering in
+            if hovering {
+                hoveredKey = key
+            } else if hoveredKey == key {
+                hoveredKey = nil
+            }
+        }
+        .accessibilityLabel(Text("\(HandoffModel.agentName(agent)) · \(name)"))
+        .accessibilityValue(Text(AppLanguage.text(isOn ? "settings.mcp.configured" : "settings.mcp.notConfigured")))
+    }
+
+    private func notice(_ text: String) -> some View {
+        Text(text)
+            .font(.callout)
+            .foregroundStyle(.secondary)
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Weave.card)
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Weave.line))
+    }
+
+    private func cellHelp(agent: String, name: String, isOn: Bool) -> String {
+        guard Self.isSupportedName(name, agent: agent) else {
+            return AppLanguage.text("settings.mcp.nameUnsupported")
+        }
+        let format = AppLanguage.text(isOn ? "settings.mcp.removeHelp" : "settings.mcp.addHelp")
+        return String(format: format, HandoffModel.agentName(agent), name)
+    }
+
+    private static func isSupportedName(_ name: String, agent: String) -> Bool {
+        guard agent == "dsh" else { return true }
+        return name.range(of: #"^[A-Za-z0-9_-]{1,32}$"#, options: .regularExpression) != nil
     }
 
     private func reload() {
-        let files: [(String, URL)] = [
-            ("codex", AppPaths.codexHome.appendingPathComponent("config.toml")),
-            ("dsh", AppPaths.dshHome.appendingPathComponent("cordis.patch.yml")),
-            ("cursor", AppPaths.cursorHome.appendingPathComponent("mcp.json")),
-            ("antigravity", AppPaths.antigravityConfigHome.appendingPathComponent("mcp_config.json")),
-            ("claude", ClaudePaths().configuration)
-        ]
-        servers = files.flatMap { agent, url in AgentIntegration.mcpInventory(agent: agent, configURL: url) }
+        installedAgents = AgentAppCatalog.installedIDs()
+        var loaded: [String: [String: MCPServerDefinition]] = [:]
+        var merged = catalog
+        for (agent, url) in files {
+            let list = AgentIntegration.mcpDefinitions(agent: agent, configURL: url)
+            var entries: [String: MCPServerDefinition] = [:]
+            for definition in list where definition.name != "contextweave" {
+                entries[definition.name] = definition
+                // Keep a known definition so a row stays visible after its last checkbox is
+                // cleared, and can be configured again without recreating the page.
+                merged[definition.name] = definition
+            }
+            loaded[agent] = entries
+        }
+        definitions = loaded
+        catalog = merged
     }
 
-    private func syncPending() {
-        guard let server = pendingSync else { return }
-        let files: [String: URL] = [
-            "cursor": AppPaths.cursorHome.appendingPathComponent("mcp.json"),
-            "antigravity": AppPaths.antigravityConfigHome.appendingPathComponent("mcp_config.json"),
-            "claude": ClaudePaths().configuration
-        ]
-        guard let source = files[server.agent] else { pendingSync = nil; return }
-        let destinations = files.filter { $0.key != server.agent }.map(\.value)
+    private func configURL(for agent: String) -> URL? {
+        files.first { $0.agent == agent }?.url
+    }
+
+    private func sourceDefinition(for name: String) -> MCPServerDefinition? {
+        HandoffService.supportedAgents.compactMap { definitions[$0]?[name] }.first ?? catalog[name]
+    }
+
+    private func toggle(agent: String, name: String) {
+        guard let url = configURL(for: agent) else { return }
+        let isOn = definitions[agent]?[name] != nil
+        let definition = sourceDefinition(for: name)
         do {
-            let messages = try AgentIntegration.copyJSONMCPServer(server.name, from: source, to: destinations)
-            feedback = messages.joined(separator: "\n")
-            failed = false
+            _ = try AgentIntegration.setMCPServer(
+                isOn ? nil : definition,
+                named: name,
+                agent: agent,
+                configURL: url,
+                enabled: !isOn
+            )
+            reload()
+            let format = AppLanguage.text(isOn ? "settings.mcp.removed" : "settings.mcp.added")
+            feedback = MCPMatrixFeedback(
+                text: String(format: format, name, HandoffModel.agentName(agent)),
+                isError: false
+            )
         } catch {
-            feedback = error.localizedDescription
-            failed = true
+            reload()
+            feedback = MCPMatrixFeedback(text: error.localizedDescription, isError: true)
         }
-        pendingSync = nil
-        reload()
     }
 }
 
-struct SkillsPlaceholderPage: View {
-    var body: some View {
-        VStack(spacing: 12) {
-            Image(systemName: "wand.and.stars")
-                .font(.system(size: 36, weight: .light))
-                .foregroundStyle(Weave.muted)
-            Text(AppLanguage.text("rail.skills"))
-                .font(.title3.weight(.semibold))
-            Text(AppLanguage.text("skills.placeholder"))
-                .font(.callout)
-                .foregroundStyle(Weave.muted)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 420)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Weave.canvas)
-    }
+private struct MCPMatrixFeedback {
+    let text: String
+    let isError: Bool
 }

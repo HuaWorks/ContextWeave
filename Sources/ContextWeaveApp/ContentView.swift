@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import Combine
 import ContextWeaveCore
 
 struct ContentView: View {
@@ -22,6 +23,7 @@ struct ContentView: View {
     @State private var archivedPreview: SessionSummary?
     @State private var selectedTab: MainTab = .sessions
     @State private var sideTool: SideTool?
+    @State private var showingSettings = false
     private static let transcriptBottomID = "transcript-bottom"
     private static let transcriptTopID = "transcript-top"
     @AppStorage("contextweave.agentRailShowsNames") private var showsAgentNames = true
@@ -32,6 +34,14 @@ struct ContentView: View {
                 && (agentFilter == nil || item.source.id.agent == agentFilter)
         }
     }
+
+    private var visibleAgents: [String] {
+        let installed = AgentAppCatalog.installedIDs()
+        return HandoffService.supportedAgents.filter {
+            installed.contains($0) && settings.settings.agentShown($0)
+        }
+    }
+
     private struct ProjectGroup: Identifiable {
         let id: String
         let label: String
@@ -101,7 +111,12 @@ struct ContentView: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            AppRail(selectedTab: $selectedTab, sideTool: $sideTool)
+            AppRail(
+                selectedTab: $selectedTab,
+                sideTool: $sideTool,
+                settingsPresented: showingSettings,
+                onOpenSettings: { showingSettings = true }
+            )
                 // Rebuild cached accessibility labels and help text when the language changes.
                 .id(settings.settings.language)
             content
@@ -125,6 +140,12 @@ struct ContentView: View {
             loadingEarlier = false
             sessionLoadGeneration = UUID()
         }
+        .sheet(isPresented: $showingSettings) {
+            SettingsSheet()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .contextWeaveOpenSettings)) { _ in
+            showingSettings = true
+        }
     }
 
     @ViewBuilder private var content: some View {
@@ -132,7 +153,7 @@ struct ContentView: View {
             switch sideTool {
             case .agents: AgentConfigurationPage()
             case .mcp: MCPManagementPage()
-            case .skills: SkillsPlaceholderPage()
+            case .skills: SkillsManagementPage()
             }
         } else {
             switch selectedTab {
@@ -193,8 +214,8 @@ struct ContentView: View {
     }
 
     private func reconcileAgentFilters() {
-        if let agentFilter, !settings.settings.agentShown(agentFilter) { self.agentFilter = nil }
-        if let archivedAgentFilter, !settings.settings.agentShown(archivedAgentFilter) { self.archivedAgentFilter = nil }
+        if let agentFilter, !visibleAgents.contains(agentFilter) { self.agentFilter = nil }
+        if let archivedAgentFilter, !visibleAgents.contains(archivedAgentFilter) { self.archivedAgentFilter = nil }
         if let selected, !filtered.contains(where: { $0.id == selected }) { self.selected = nil }
     }
 
@@ -295,7 +316,7 @@ struct ContentView: View {
             }
             HStack(spacing: 8) {
                 archivedChip(nil, label: AppLanguage.text("handoff.agent.rail.all"))
-                ForEach(HandoffService.supportedAgents.filter { settings.settings.agentShown($0) }, id: \.self) { agent in
+                ForEach(visibleAgents, id: \.self) { agent in
                     archivedChip(agent, label: HandoffModel.agentName(agent))
                 }
             }
@@ -646,7 +667,10 @@ private struct EmptyHandoff: View {
     @EnvironmentObject private var settings: SettingsStore
 
     private var agents: [String] {
-        HandoffService.supportedAgents.filter { settings.settings.agentShown($0) }
+        let installed = AgentAppCatalog.installedIDs()
+        return HandoffService.supportedAgents.filter {
+            installed.contains($0) && settings.settings.agentShown($0)
+        }
     }
 
     var body: some View {
@@ -915,22 +939,33 @@ private struct AppMark: View {
 private struct AppRail: View {
     @Binding var selectedTab: MainTab
     @Binding var sideTool: SideTool?
+    let settingsPresented: Bool
+    let onOpenSettings: () -> Void
     @State private var isHoveringSettings = false
 
     var body: some View {
         VStack(spacing: 0) {
-            ZStack {
-                Circle().fill(Weave.card)
-                AppMark(size: 24)
+            HStack(spacing: 8) {
+                ZStack {
+                    Circle().fill(Weave.card)
+                    AppMark(size: 24)
+                }
+                .frame(width: 36, height: 36)
+                .overlay(Circle().strokeBorder(Weave.line))
+                Text("ContextWeave")
+                    .font(.system(size: 13, weight: .semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                Spacer(minLength: 0)
             }
-            .frame(width: 36, height: 36)
-            .overlay(Circle().strokeBorder(Weave.line))
+            .padding(.horizontal, 12)
             .padding(.top, 12)
             Rectangle()
                 .fill(Weave.line)
-                .frame(width: 24, height: 1)
+                .frame(height: 1)
+                .padding(.horizontal, 12)
                 .padding(.top, 12)
-            VStack(spacing: 6) {
+            VStack(spacing: 4) {
                 ForEach(MainTab.allCases) { tab in
                     AppTabButton(tab: tab, selected: sideTool == nil && selectedTab == tab) {
                         sideTool = nil
@@ -938,45 +973,39 @@ private struct AppRail: View {
                     }
                 }
             }
+            .padding(.horizontal, 10)
             .padding(.top, 10)
             Spacer(minLength: 0)
-            VStack(spacing: 6) {
+            VStack(spacing: 4) {
                 ForEach([SideTool.agents, .skills, .mcp]) { tool in
                     RailIconButton(symbol: tool.icon, title: tool.title, selected: sideTool == tool) {
                         sideTool = sideTool == tool ? nil : tool
                     }
                 }
             }
+            .padding(.horizontal, 10)
             .padding(.bottom, 8)
-            Group {
-                if #available(macOS 14, *) {
-                    SettingsLink { settingsIcon }
-                } else {
-                    Button(action: SettingsWindow.open) { settingsIcon }
-                }
-            }
+            Button(action: onOpenSettings) { settingsLabel }
             .buttonStyle(.plain)
-            .foregroundStyle(isHoveringSettings ? Weave.thread : Weave.muted)
             .onHover { isHoveringSettings = $0 }
             .help(Text(AppLanguage.text("settings.open")))
             .accessibilityLabel(Text(AppLanguage.text("settings.open")))
+            .padding(.horizontal, 10)
             .padding(.bottom, 12)
         }
-        .frame(width: 52)
+        .frame(width: 160)
         .frame(maxHeight: .infinity)
         .background(Weave.sidebar)
         .overlay(alignment: .trailing) { Rectangle().fill(Weave.line).frame(width: 1) }
     }
 
-    private var settingsIcon: some View {
-        Image(systemName: "gearshape")
-            .font(.system(size: 16, weight: .medium))
-            .frame(width: 34, height: 34)
-            .contentShape(Rectangle())
-            .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(isHoveringSettings ? Weave.thread.opacity(0.16) : Color.clear)
-            )
+    private var settingsLabel: some View {
+        RailItemLabel(
+            symbol: "gearshape",
+            title: AppLanguage.text("rail.settings"),
+            selected: settingsPresented,
+            hovering: isHoveringSettings
+        )
     }
 }
 
@@ -989,6 +1018,13 @@ private struct ProjectAgentRail: View {
     @State private var isHoveringCollapse = false
     @State private var quotas: [String: String] = [:]
 
+    private var visibleAgents: [String] {
+        let installed = AgentAppCatalog.installedIDs()
+        return HandoffService.supportedAgents.filter {
+            installed.contains($0) && settings.settings.agentShown($0)
+        }
+    }
+
     var body: some View {
         VStack(spacing: 4) {
             AgentRailButton(
@@ -999,7 +1035,7 @@ private struct ProjectAgentRail: View {
                 selected: agentFilter == nil,
                 help: AppLanguage.text("handoff.agent.all")
             ) { agentFilter = nil }
-            ForEach(HandoffService.supportedAgents.filter { settings.settings.agentShown($0) }, id: \.self) { agent in
+            ForEach(visibleAgents, id: \.self) { agent in
                 agentButton(agent, HandoffModel.agentName(agent), Weave.agent(agent))
             }
             Spacer(minLength: 0)
@@ -1033,13 +1069,14 @@ private struct ProjectAgentRail: View {
     }
 
     private func loadQuotas() async {
-        if settings.settings.agentShown("claude"), claudeLoginCanQuery() {
+        let installed = AgentAppCatalog.installedIDs()
+        if installed.contains("claude"), settings.settings.agentShown("claude"), claudeLoginCanQuery() {
             await loadQuota("claude") { try await AccountQuotaService.claude() }
         }
-        if settings.settings.agentShown("codex") {
+        if installed.contains("codex"), settings.settings.agentShown("codex") {
             await loadQuota("codex") { try await AccountQuotaService.codex(home: AppPaths.codexHome) }
         }
-        if settings.settings.agentShown("antigravity"),
+        if installed.contains("antigravity"), settings.settings.agentShown("antigravity"),
            let path = AgentAppCatalog.snapshot().first(where: { $0.agent == "antigravity" })?.path,
            !path.hasSuffix(".app") {
             let config = try? Data(contentsOf: AppPaths.antigravityConfigHome.appendingPathComponent("config.json"))
@@ -1205,25 +1242,45 @@ private struct RailIconButton: View {
 
     var body: some View {
         Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: 16, weight: .medium))
-                .frame(width: 34, height: 34)
-                .foregroundStyle(selected ? Weave.thread : Weave.muted)
-                .background(
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .fill(selected ? Weave.thread.opacity(0.16) : (hovering ? Weave.card : Color.clear))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .strokeBorder(selected ? Weave.thread.opacity(0.55) : (hovering ? Weave.line : Color.clear), lineWidth: 1)
-                )
-                .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+            RailItemLabel(symbol: symbol, title: title, selected: selected, hovering: hovering)
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
         .help(Text(title))
         .accessibilityLabel(Text(title))
         .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+private struct RailItemLabel: View {
+    let symbol: String
+    let title: String
+    let selected: Bool
+    let hovering: Bool
+
+    var body: some View {
+        HStack(spacing: 9) {
+            Image(systemName: symbol)
+                .font(.system(size: 15, weight: .medium))
+                .frame(width: 20)
+            Text(title)
+                .font(.system(size: 12.5, weight: selected ? .semibold : .medium))
+                .lineLimit(1)
+            Spacer(minLength: 0)
+        }
+        .foregroundStyle(selected ? Weave.thread : (hovering ? Weave.ink : Weave.muted))
+        .padding(.horizontal, 10)
+        .frame(height: 36)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .fill(selected ? Weave.thread.opacity(0.16) : (hovering ? Weave.card : Color.clear))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .strokeBorder(selected ? Weave.thread.opacity(0.55) : (hovering ? Weave.line : Color.clear), lineWidth: 1)
+        )
+        .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
     }
 }
 
@@ -1235,19 +1292,7 @@ private struct AppTabButton: View {
 
     var body: some View {
         Button(action: action) {
-            Image(systemName: tab.icon)
-                .font(.system(size: 16, weight: .medium))
-                .frame(width: 34, height: 34)
-                .foregroundStyle(selected ? Weave.thread : Weave.muted)
-                .background(
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .fill(selected ? Weave.thread.opacity(0.16) : (hovering ? Weave.card : Color.clear))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .strokeBorder(selected ? Weave.thread.opacity(0.55) : (hovering ? Weave.line : Color.clear), lineWidth: 1)
-                )
-                .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+            RailItemLabel(symbol: tab.icon, title: tab.title, selected: selected, hovering: hovering)
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }

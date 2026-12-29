@@ -68,6 +68,11 @@ final class HandoffModel: ObservableObject {
         return (try? await service.usageByAgent()) ?? []
     }
 
+    func capturedUsageTrends(agent: String) async -> AgentUsageTrends? {
+        guard let service else { return nil }
+        return try? await service.usageTrends(agent: agent)
+    }
+
     /// Starts capture once and refreshes; safe to call again when a window reappears.
     func start() {
         if !active {

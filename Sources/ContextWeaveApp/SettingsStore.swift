@@ -89,6 +89,26 @@ enum AppPaths {
         environmentHome("ANTIGRAVITY_CONFIG_HOME", fallback: ".gemini/config")
     }
 
+    static var claudeSkills: URL { ClaudePaths().directory.appendingPathComponent("skills", isDirectory: true) }
+    static var codexSkills: URL { codexHome.appendingPathComponent("skills", isDirectory: true) }
+    static var dshSkills: URL { dshHome.appendingPathComponent("skills", isDirectory: true) }
+    static var cursorSkills: URL { cursorHome.appendingPathComponent("skills", isDirectory: true) }
+    static var antigravitySkills: URL { antigravityConfigHome.appendingPathComponent("skills", isDirectory: true) }
+
+    /// Cross-tool Agent Skills library shared by the supported agents.
+    /// `CONTEXTWEAVE_SHARED_SKILLS` overrides it for local verification or custom setups.
+    static var sharedSkillDirectory: URL {
+        if let value = ProcessInfo.processInfo.environment["CONTEXTWEAVE_SHARED_SKILLS"],
+           let path = AppSettings.standardizedPath(value) {
+            return URL(fileURLWithPath: path, isDirectory: true)
+        }
+        return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".agents/skills", isDirectory: true)
+    }
+
+    static var skillBackupRoot: URL {
+        SettingsFile.defaultURL().deletingLastPathComponent().appendingPathComponent("skill-backups", isDirectory: true)
+    }
+
     static var settingsURL: URL { SettingsFile.defaultURL() }
 
     static func abbreviate(_ path: String) -> String {

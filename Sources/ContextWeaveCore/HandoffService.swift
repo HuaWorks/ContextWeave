@@ -472,6 +472,12 @@ public actor HandoffService {
     }
     public func stats() throws -> StoreStats { try store.stats(databaseURL: configuration.databaseURL) }
     public func usageByAgent() throws -> [AgentUsageRecord] { try store.usageByAgent() }
+    public func usageTrend(agent: String, granularity: UsageGranularity, now: Date = Date()) throws -> [AgentUsagePoint] {
+        try store.usageTrend(agent: agent, granularity: granularity, now: now)
+    }
+    public func usageTrends(agent: String, now: Date = Date()) throws -> AgentUsageTrends {
+        try store.usageTrends(agent: agent, now: now)
+    }
     public func session(_ id: SessionID) throws -> Session? { try store.get(id) }
     public func summary(_ id: SessionID) throws -> SessionSummary? { try store.summary(id) }
     public func messagePage(_ id: SessionID, offset: Int, limit: Int) throws -> (source: SessionSource, projectID: String?, total: Int, messages: [SessionMessage])? {
