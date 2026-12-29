@@ -151,6 +151,7 @@ struct ContentView: View {
     @ViewBuilder private var content: some View {
         if let sideTool {
             switch sideTool {
+            case .models: ModelConfigurationPage()
             case .agents: AgentConfigurationPage()
             case .mcp: MCPManagementPage()
             case .skills: SkillsManagementPage()
@@ -977,7 +978,7 @@ private struct AppRail: View {
             .padding(.top, 10)
             Spacer(minLength: 0)
             VStack(spacing: 4) {
-                ForEach([SideTool.agents, .skills, .mcp]) { tool in
+                ForEach([SideTool.models, .agents, .skills, .mcp]) { tool in
                     RailIconButton(symbol: tool.icon, title: tool.title, selected: sideTool == tool) {
                         sideTool = sideTool == tool ? nil : tool
                     }

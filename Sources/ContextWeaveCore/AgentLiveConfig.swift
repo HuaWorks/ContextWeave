@@ -20,22 +20,40 @@ public enum AgentLiveConfig {
         ["claude", "codex", "gemini", "antigravity"].contains(agent)
     }
 
-    public static func codex(_ text: String, kind: AgentProviderKind, baseURL: String, apiKey: String) throws -> String {
+    public static func codex(
+        _ text: String,
+        kind: AgentProviderKind,
+        baseURL: String,
+        apiKey: String,
+        model: String? = nil,
+        previousModel: String? = nil,
+        format: ModelProviderFormat? = nil
+    ) throws -> String {
         var lines = text.components(separatedBy: "\n")
         lines = removeTable(lines, header: "[model_providers.custom]")
-        let rootEnd = lines.firstIndex { $0.trimmingCharacters(in: .whitespaces).hasPrefix("[") } ?? lines.count
-        let assignment = lines[..<rootEnd].firstIndex { rootAssignment($0, key: "model_provider") != nil }
+        let newModel = model?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let oldModel = previousModel?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if kind == .builtin {
-            if let assignment, lines[assignment].contains("custom") { lines.remove(at: assignment) }
+            removeRootAssignment(&lines, key: "model_provider") { $0.contains("custom") }
+            if !oldModel.isEmpty { removeRootAssignment(&lines, key: "model", matching: oldModel) }
             return join(lines)
         }
         let url = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !url.isEmpty, !key.isEmpty else { throw AccountQuotaError.missingAPIKey }
-        let selector = "model_provider = \"custom\""
-        if let assignment { lines[assignment] = selector }
-        else { lines.insert(selector, at: rootEnd) }
-        let wire = url.contains("api.openai.com") ? "responses" : "chat"
+        setRootAssignment(&lines, key: "model_provider", value: "custom")
+        if !newModel.isEmpty {
+            setRootAssignment(&lines, key: "model", value: newModel)
+        } else if !oldModel.isEmpty {
+            removeRootAssignment(&lines, key: "model", matching: oldModel)
+        }
+        let wire: String
+        switch format {
+        case .openAIResponses?: wire = "responses"
+        case .openAIChat?: wire = "chat"
+        case .anthropic?, .geminiNative?: wire = "chat"
+        case nil: wire = url.contains("api.openai.com") ? "responses" : "chat"
+        }
         lines.append("")
         lines.append("[model_providers.custom]")
         lines.append("name = \"ContextWeave\"")
@@ -84,7 +102,7 @@ public enum AgentLiveConfig {
         return try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys])
     }
 
-    public static func antigravity(_ data: Data?, kind: AgentProviderKind, baseURL: String, apiKey: String) throws -> Data {
+    public static func antigravity(_ data: Data?, kind: AgentProviderKind, baseURL: String, apiKey: String, format: ModelProviderFormat? = nil) throws -> Data {
         guard var root = try JSONSerialization.jsonObject(with: data ?? Data("{}".utf8)) as? [String: Any] else {
             throw AccountQuotaError.invalidResponse
         }
@@ -94,7 +112,12 @@ public enum AgentLiveConfig {
             let url = gatewayURL(baseURL)
             let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !url.isEmpty, !key.isEmpty else { throw AccountQuotaError.missingAPIKey }
-            let openai = !url.contains("generativelanguage.googleapis.com")
+            let openai: Bool
+            switch format {
+            case .geminiNative?: openai = false
+            case .openAIChat?, .openAIResponses?: openai = true
+            case .anthropic?, nil: openai = !url.contains("generativelanguage.googleapis.com")
+            }
             var gateway: [String: Any] = [
                 "enabled": true,
                 "url": url,
@@ -138,6 +161,38 @@ public enum AgentLiveConfig {
         let trimmed = line.trimmingCharacters(in: .whitespaces)
         guard trimmed.hasPrefix(key), let equals = trimmed.dropFirst(key.count).first, equals == "=" || equals == " " else { return nil }
         return trimmed
+    }
+
+    private static func rootValue(_ line: String, key: String) -> String? {
+        guard let trimmed = rootAssignment(line, key: key), let equals = trimmed.firstIndex(of: "=") else { return nil }
+        let raw = trimmed[trimmed.index(after: equals)...].trimmingCharacters(in: .whitespaces)
+        if raw.hasPrefix("\"") { return try? JSONDecoder().decode(String.self, from: Data(raw.utf8)) }
+        if raw.hasPrefix("'"), raw.hasSuffix("'"), raw.count >= 2 { return String(raw.dropFirst().dropLast()) }
+        return raw
+    }
+
+    /// Replace the root assignment or insert it ahead of the first table.
+    private static func setRootAssignment(_ lines: inout [String], key: String, value: String) {
+        let rendered = "\(key) = \"\(toml(value))\""
+        let rootEnd = lines.firstIndex { $0.trimmingCharacters(in: .whitespaces).hasPrefix("[") } ?? lines.count
+        if let index = lines[..<rootEnd].firstIndex(where: { rootAssignment($0, key: key) != nil }) {
+            lines[index] = rendered
+        } else {
+            lines.insert(rendered, at: rootEnd)
+        }
+    }
+
+    private static func removeRootAssignment(
+        _ lines: inout [String],
+        key: String,
+        matching expected: String? = nil,
+        where predicate: (String) -> Bool = { _ in true }
+    ) {
+        let rootEnd = lines.firstIndex { $0.trimmingCharacters(in: .whitespaces).hasPrefix("[") } ?? lines.count
+        guard let index = lines[..<rootEnd].firstIndex(where: { rootAssignment($0, key: key) != nil }) else { return }
+        if let expected, rootValue(lines[index], key: key) != expected { return }
+        if !predicate(rootValue(lines[index], key: key) ?? "") { return }
+        lines.remove(at: index)
     }
 
     private static func toml(_ value: String) -> String {

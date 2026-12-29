@@ -27,6 +27,10 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var apiAccounts: [ManagedAPIAccount]
     /// Provider chosen for each agent. The API key lives in the Keychain, not here.
     public var agentProviders: [String: AgentProviderProfile]
+    /// Reusable model provider profiles. API keys live in the Keychain, not here.
+    public var modelProviders: [ModelProvider]
+    /// Provider profile chosen for each agent (profile id). Absent means the official login.
+    public var agentProviderSelections: [String: String]
     /// Known agents the user turned off. An absent key keeps every agent on.
     public var disabledAgents: Set<String>
     /// Enabled agents hidden from the rail and filter chips. They still capture.
@@ -49,6 +53,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
         notificationsEnabled: Bool = true,
         apiAccounts: [ManagedAPIAccount] = [],
         agentProviders: [String: AgentProviderProfile] = [:],
+        modelProviders: [ModelProvider] = [],
+        agentProviderSelections: [String: String] = [:],
         disabledAgents: Set<String> = [],
         hiddenAgents: Set<String> = []
     ) {
@@ -65,12 +71,14 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.notificationsEnabled = notificationsEnabled
         self.apiAccounts = apiAccounts
         self.agentProviders = agentProviders
+        self.modelProviders = modelProviders
+        self.agentProviderSelections = agentProviderSelections
         self.disabledAgents = disabledAgents
         self.hiddenAgents = hiddenAgents
     }
 
     private enum CodingKeys: String, CodingKey {
-        case claudeProjectsPath, codexSessionsPath, dshSessionsPath, cursorUserPath, antigravityPath, databasePath, watchAutomatically, scanIntervalSeconds, appearance, language, notificationsEnabled, apiAccounts, agentProviders, disabledAgents, hiddenAgents
+        case claudeProjectsPath, codexSessionsPath, dshSessionsPath, cursorUserPath, antigravityPath, databasePath, watchAutomatically, scanIntervalSeconds, appearance, language, notificationsEnabled, apiAccounts, agentProviders, modelProviders, agentProviderSelections, disabledAgents, hiddenAgents
     }
 
     /// Missing or unknown keys fall back to defaults so older files stay readable.
@@ -92,6 +100,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
         notificationsEnabled = try container.decodeIfPresent(Bool.self, forKey: .notificationsEnabled) ?? true
         apiAccounts = try container.decodeIfPresent([ManagedAPIAccount].self, forKey: .apiAccounts) ?? []
         agentProviders = try container.decodeIfPresent([String: AgentProviderProfile].self, forKey: .agentProviders) ?? [:]
+        modelProviders = try container.decodeIfPresent([ModelProvider].self, forKey: .modelProviders) ?? []
+        agentProviderSelections = try container.decodeIfPresent([String: String].self, forKey: .agentProviderSelections) ?? [:]
         disabledAgents = try container.decodeIfPresent(Set<String>.self, forKey: .disabledAgents) ?? []
         hiddenAgents = try container.decodeIfPresent(Set<String>.self, forKey: .hiddenAgents) ?? []
     }

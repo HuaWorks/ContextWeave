@@ -2,6 +2,7 @@ import SwiftUI
 import ContextWeaveCore
 
 enum SideTool: String, CaseIterable, Identifiable {
+    case models
     case agents
     case skills
     case mcp
@@ -10,6 +11,7 @@ enum SideTool: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
+        case .models: AppLanguage.text("rail.models")
         case .agents: AppLanguage.text("rail.agents")
         case .mcp: AppLanguage.text("rail.mcp")
         case .skills: AppLanguage.text("rail.skills")
@@ -18,6 +20,7 @@ enum SideTool: String, CaseIterable, Identifiable {
 
     var icon: String {
         switch self {
+        case .models: "cpu"
         case .agents: "square.stack.3d.up"
         case .mcp: "point.3.connected.trianglepath.dotted"
         case .skills: "wand.and.stars"

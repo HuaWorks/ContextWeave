@@ -107,22 +107,26 @@ struct AgentQuotaBlock: View {
 struct AgentProviderEditor: View {
     let agent: String
     @EnvironmentObject private var store: SettingsStore
-    @State private var kind: AgentProviderKind = .builtin
-    @State private var baseURL = ""
-    @State private var apiKey = ""
-    @State private var liveCredential: LiveBalanceCredential?
     @State private var feedback: String?
     @State private var failed = false
-    @State private var editing: AgentProviderKind?
-    @State private var balanceText: String?
-    @State private var loading = false
 
-    private let cards: [AgentProviderKind] = [.builtin, .deepseek, .openrouter, .custom]
+    private var providers: [ModelProvider] { store.settings.modelProviders }
+    private var selection: String? {
+        guard let id = store.settings.agentProviderSelections[agent], !id.isEmpty else { return nil }
+        return providers.contains { $0.id == id } ? id : nil
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            ForEach(cards, id: \.self) { card in
-                providerCard(card)
+            officialCard
+            ForEach(providers) { provider in
+                providerCard(provider)
+            }
+            if providers.isEmpty {
+                Text(AppLanguage.text("settings.provider.empty"))
+                    .font(.caption)
+                    .foregroundStyle(Weave.muted)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             Text(AppLanguage.text(AgentLiveConfig.supports(agent) ? "settings.provider.live" : "settings.provider.stored"))
                 .font(.caption)
@@ -136,266 +140,178 @@ struct AgentProviderEditor: View {
             }
         }
         .onAppear {
-            load()
-            refreshBalance()
+            feedback = nil
+            failed = false
         }
     }
 
-    private func providerCard(_ card: AgentProviderKind) -> some View {
-        let active = card == shownKind
-        return VStack(alignment: .leading, spacing: 10) {
+    private var officialCard: some View {
+        let active = selection == nil
+        return card(active: active) {
             HStack(alignment: .center, spacing: 10) {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
-                        Text(cardTitle(card))
+                        Text(officialTitle)
                             .font(.body.weight(.semibold))
-                        if card == .builtin {
-                            Text(AppLanguage.text("settings.provider.officialBadge"))
-                                .font(.caption2)
-                                .foregroundStyle(Weave.muted)
-                        }
+                        Text(AppLanguage.text("settings.provider.officialBadge"))
+                            .font(.caption2)
+                            .foregroundStyle(Weave.muted)
                     }
-                    Text(cardSubtitle(card))
+                    Text(officialSubtitle)
                         .font(.caption)
                         .foregroundStyle(Weave.muted)
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }
                 Spacer(minLength: 8)
-                if active, loading {
-                    ProgressView().controlSize(.small)
-                } else if active, let balanceText {
-                    Text(String(format: AppLanguage.text("settings.provider.balance"), balanceText))
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(Color.green)
-                }
-                if active {
-                    HStack(spacing: 4) {
-                        Circle().fill(Color.accentColor).frame(width: 6, height: 6)
-                        Text(AppLanguage.text("settings.provider.inUse"))
-                            .font(.caption.weight(.medium))
-                    }
-                    .foregroundStyle(Color.accentColor)
-                }
-                if card != .builtin {
-                    Button {
-                        apiKey = ""
-                        editing = editing == card ? nil : card
-                        if editing == card, card != .custom {
-                            baseURL = AgentProviderProfile(kind: card).resolvedBaseURL(agent: agent)
-                        }
-                    } label: {
-                        Image(systemName: "pencil")
-                            .font(.caption)
-                    }
-                    .buttonStyle(.borderless)
-                }
-            }
-            .contentShape(Rectangle())
-            .onTapGesture { select(card) }
-            if editing == card {
-                TextField(AppLanguage.text("settings.provider.baseURL"), text: $baseURL)
-                    .textFieldStyle(.roundedBorder)
-                SecureField(storedKey(card, endpoint: baseURL) == nil ? AppLanguage.text("settings.provider.keyMissing") : AppLanguage.text("settings.provider.keySaved"), text: $apiKey)
-                    .textFieldStyle(.roundedBorder)
-                Button(AppLanguage.text("settings.provider.save")) {
-                    kind = card
-                    save()
-                }
-                .controlSize(.small)
+                if active { inUseBadge }
             }
         }
+        .contentShape(Rectangle())
+        .onTapGesture { select(nil) }
+    }
+
+    private func providerCard(_ provider: ModelProvider) -> some View {
+        let active = selection == provider.id
+        return card(active: active) {
+            HStack(alignment: .center, spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text(provider.name)
+                            .font(.body.weight(.semibold))
+                            .lineLimit(1)
+                        Text(formatTitle(provider.format))
+                            .font(.caption2)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1)
+                            .overlay(Capsule().strokeBorder(Weave.line))
+                            .foregroundStyle(Weave.muted)
+                    }
+                    Text(provider.baseURL)
+                        .font(.caption)
+                        .foregroundStyle(Weave.muted)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                Spacer(minLength: 8)
+                if active { inUseBadge }
+            }
+        }
+        .contentShape(Rectangle())
+        .onTapGesture { select(provider) }
+    }
+
+    private func card<Content: View>(active: Bool, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            content()
+        }
         .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .background(active ? Color.accentColor.opacity(0.10) : Color.primary.opacity(0.03))
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(active ? Color.accentColor.opacity(0.45) : Weave.line))
     }
 
-    private func load() {
-        let profile = store.settings.agentProviders[agent] ?? AgentProviderProfile()
-        kind = profile.kind
-        baseURL = profile.resolvedBaseURL(agent: agent)
-        liveCredential = Self.liveCredential(agent)
+    private var inUseBadge: some View {
+        HStack(spacing: 4) {
+            Circle().fill(Color.accentColor).frame(width: 6, height: 6)
+            Text(AppLanguage.text("settings.provider.inUse"))
+                .font(.caption.weight(.medium))
+        }
+        .foregroundStyle(Color.accentColor)
     }
 
-    private var shownKind: AgentProviderKind {
-        if kind != .builtin { return kind }
-        guard let url = liveCredential?.baseURL, let matched = providerKind(url) else { return .builtin }
-        return matched
-    }
-
-    private func cardTitle(_ card: AgentProviderKind) -> String {
-        switch card {
-        case .builtin:
-            switch agent {
-            case "claude": return "Claude Official"
-            case "codex": return "Codex"
-            case "gemini": return "Gemini"
-            case "grokbuild": return "Grok"
-            default: return HandoffModel.agentName(agent)
-            }
-        case .deepseek: return "DeepSeek"
-        case .openrouter: return "OpenRouter"
-        case .custom: return AppLanguage.text("settings.provider.custom")
+    private var officialTitle: String {
+        switch agent {
+        case "claude": return "Claude Official"
+        case "codex": return "Codex"
+        case "gemini": return "Gemini"
+        case "grokbuild": return "Grok"
+        default: return HandoffModel.agentName(agent)
         }
     }
 
-    private func cardSubtitle(_ card: AgentProviderKind) -> String {
-        switch card {
-        case .builtin:
-            switch agent {
-            case "claude": return "https://www.anthropic.com/claude-code"
-            case "codex": return "https://chatgpt.com"
-            case "gemini": return "https://aistudio.google.com"
-            case "grokbuild": return "https://grok.com"
-            case "antigravity": return "https://antigravity.google"
-            default: return AppLanguage.text("settings.provider.builtin")
-            }
-        case .deepseek, .openrouter:
-            return AgentProviderProfile(kind: card).resolvedBaseURL(agent: agent)
-        case .custom:
-            if kind == .custom, !baseURL.isEmpty { return baseURL }
-            if let url = liveCredential?.baseURL, providerKind(url) == .custom { return url }
-            return AppLanguage.text("settings.provider.baseURL")
+    private var officialSubtitle: String {
+        switch agent {
+        case "claude": return "https://www.anthropic.com/claude-code"
+        case "codex": return "https://chatgpt.com"
+        case "gemini": return "https://aistudio.google.com"
+        case "grokbuild": return "https://grok.com"
+        case "antigravity": return "https://antigravity.google"
+        default: return AppLanguage.text("settings.provider.builtin")
         }
     }
 
-    private func providerKind(_ url: String) -> AgentProviderKind? {
-        switch BalanceService.detect(baseURL: url) {
-        case .deepseek: return .deepseek
-        case .openrouter: return .openrouter
-        case .stepfun, .siliconFlow, .novita, .mimo: return .custom
-        case nil: return nil
+    private func formatTitle(_ format: ModelProviderFormat) -> String {
+        switch format {
+        case .anthropic: AppLanguage.text("settings.models.format.anthropic")
+        case .openAIChat: AppLanguage.text("settings.models.format.openaiChat")
+        case .openAIResponses: AppLanguage.text("settings.models.format.openaiResponses")
+        case .geminiNative: AppLanguage.text("settings.models.format.geminiNative")
         }
     }
 
-    // Reuse a credential only for the endpoint it was saved for. The editor's
-    // kind and URL may already refer to a different, unsaved selection.
-    private func storedKey(_ card: AgentProviderKind, endpoint: String? = nil) -> String? {
-        guard card != .builtin else { return nil }
-        let profile = store.settings.agentProviders[agent]
-        let target = endpoint ?? (card == .custom ? customURL : AgentProviderProfile(kind: card).resolvedBaseURL(agent: agent))
-        guard let target, !target.isEmpty else { return nil }
-        if let live = liveCredential, live.baseURL == target { return live.apiKey }
-        if let key = try? AgentProviderKeychain.load(agent: agent, kind: card, endpoint: target) { return key }
-        if let profile, profile.kind == card, profile.resolvedBaseURL(agent: agent) == target {
-            return try? AgentProviderKeychain.load(agent: agent, kind: card)
-        }
-        return nil
-    }
-
-    private func select(_ card: AgentProviderKind) {
-        apiKey = ""
-        if card == shownKind {
-            guard card != .builtin else { return }
-            editing = editing == card ? nil : card
-            return
-        }
-        if card == .builtin {
-            kind = .builtin
-            editing = nil
-            baseURL = ""
-            apiKey = ""
-            save()
-            return
-        }
-        guard let key = storedKey(card) else {
-            editing = card
-            if card != .custom { baseURL = AgentProviderProfile(kind: card).resolvedBaseURL(agent: agent) }
-            else if let url = liveCredential?.baseURL, providerKind(url) == .custom { baseURL = url }
-            return
-        }
-        let url = card == .custom ? customURL : AgentProviderProfile(kind: card).resolvedBaseURL(agent: agent)
-        guard let url, url.hasPrefix("http") else {
-            editing = card
-            return
-        }
-        kind = card
-        editing = nil
-        baseURL = url
-        apiKey = key
-        save()
-    }
-
-    private var customURL: String? {
-        if kind == .custom, baseURL.hasPrefix("http") { return baseURL }
-        if let url = liveCredential?.baseURL, providerKind(url) == .custom { return url }
-        return nil
-    }
-
-    private func refreshBalance() {
-        let card = shownKind
-        guard card != .builtin, let key = storedKey(card) else {
-            balanceText = nil
-            return
-        }
-        let url = cardSubtitle(card)
-        guard BalanceService.detect(baseURL: url) != nil else { balanceText = nil; return }
-        loading = true
-        Task {
-            defer { loading = false }
-            do {
-                let quota = try await OfficialQuota.balance(baseURL: url, apiKey: key)
-                if let line = quota.lines.first(where: { $0.amount != nil }) {
-                    balanceText = [line.amount, line.unit].compactMap { $0 }.joined(separator: " ")
-                }
-            } catch {
-                balanceText = nil
-                feedback = AccountQuotaCopy.message(error)
-                failed = true
-            }
-        }
-    }
-
-    private static func liveCredential(_ agent: String) -> LiveBalanceCredential? {
+    /// Our writers talk each agent's native protocol; without a local router
+    /// only matching endpoint formats can serve each agent.
+    private func formatMismatch(_ format: ModelProviderFormat) -> String? {
         switch agent {
         case "claude":
-            let settings = try? Data(contentsOf: ClaudePaths().directory.appendingPathComponent("settings.json"))
-            return LiveBalanceCredentialReader.claude(settings: settings)
+            return format == .anthropic ? nil : AppLanguage.text("settings.provider.formatAnthropicRequired")
         case "codex":
-            let text = try? String(contentsOf: AppPaths.codexHome.appendingPathComponent("config.toml"), encoding: .utf8)
-            return text.flatMap(LiveBalanceCredentialReader.codex)
+            return format == .openAIChat || format == .openAIResponses ? nil : AppLanguage.text("settings.provider.formatOpenAIRequired")
         case "gemini":
-            let text = try? String(contentsOf: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".gemini/.env"), encoding: .utf8)
-            return text.flatMap(LiveBalanceCredentialReader.gemini)
+            return format == .geminiNative ? nil : AppLanguage.text("settings.provider.formatGeminiRequired")
         case "antigravity":
-            let config = try? Data(contentsOf: AppPaths.antigravityConfigHome.appendingPathComponent("config.json"))
-            return LiveBalanceCredentialReader.antigravity(config: config)
+            return format == .anthropic ? AppLanguage.text("settings.provider.formatOpenAIOrGeminiRequired") : nil
         default:
             return nil
         }
     }
 
-    private func save() {
-        let profile = AgentProviderProfile(kind: kind, baseURL: baseURL.trimmingCharacters(in: .whitespacesAndNewlines))
+    private func previousModel() -> String? {
+        guard let id = selection, let provider = providers.first(where: { $0.id == id }) else { return nil }
+        return provider.defaultModel
+    }
+
+    private func select(_ provider: ModelProvider?) {
         do {
-            let endpoint = profile.resolvedBaseURL(agent: agent)
-            if kind != .builtin {
-                guard let parts = URLComponents(string: endpoint), let host = parts.host, !host.isEmpty,
-                      ["https", "http"].contains(parts.scheme?.lowercased() ?? ""),
-                      parts.user == nil, parts.password == nil, parts.query == nil, parts.fragment == nil,
-                      !endpoint.contains(where: { $0.isNewline }), !apiKey.contains(where: { $0.isNewline })
-                else { throw AccountQuotaError.invalidResponse }
-            }
-            let existing = storedKey(kind, endpoint: endpoint)
-            let typed = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-            let key = typed.isEmpty ? existing : typed
-            if kind == .builtin {
-                try AgentProviderKeychain.remove(agent: agent)
+            let previousModel = self.previousModel()
+            if let provider {
+                guard let key = try ModelProviderKeychain.load(id: provider.id), !key.isEmpty else {
+                    feedback = AppLanguage.text("settings.provider.noKey")
+                    failed = true
+                    return
+                }
+                if AgentLiveConfig.supports(agent), let mismatch = formatMismatch(provider.format) {
+                    feedback = mismatch
+                    failed = true
+                    return
+                }
+                if AgentLiveConfig.supports(agent) {
+                    try AgentLiveConfigFile.apply(
+                        agent: agent,
+                        profile: AgentProviderProfile(kind: .custom, baseURL: provider.baseURL),
+                        apiKey: key,
+                        model: provider.defaultModel,
+                        previousModel: previousModel,
+                        format: provider.format
+                    )
+                }
+                store.update { $0.agentProviderSelections[agent] = provider.id }
             } else {
-                guard let key, !key.isEmpty else { throw AccountQuotaError.missingAPIKey }
-                try AgentProviderKeychain.save(key, agent: agent, kind: kind, endpoint: endpoint)
+                if AgentLiveConfig.supports(agent) {
+                    try AgentLiveConfigFile.apply(
+                        agent: agent,
+                        profile: AgentProviderProfile(kind: .builtin, baseURL: ""),
+                        apiKey: nil,
+                        model: nil,
+                        previousModel: previousModel
+                    )
+                }
+                store.update { $0.agentProviderSelections.removeValue(forKey: agent) }
             }
-            if AgentLiveConfig.supports(agent) {
-                try AgentLiveConfigFile.apply(agent: agent, profile: profile, apiKey: kind == .builtin ? nil : key)
-            }
-            store.update { $0.agentProviders[agent] = profile }
-            apiKey = ""
-            liveCredential = Self.liveCredential(agent)
-            editing = nil
             feedback = AppLanguage.text(AgentLiveConfig.supports(agent) ? "settings.provider.savedLive" : "settings.provider.saved")
             failed = false
-            refreshBalance()
         } catch {
             feedback = AccountQuotaCopy.message(error)
             failed = true
@@ -404,16 +320,38 @@ struct AgentProviderEditor: View {
 }
 
 enum AgentLiveConfigFile {
-    static func apply(agent: String, profile: AgentProviderProfile, apiKey: String?) throws {
+    static func apply(
+        agent: String,
+        profile: AgentProviderProfile,
+        apiKey: String?,
+        model: String? = nil,
+        previousModel: String? = nil,
+        format: ModelProviderFormat? = nil
+    ) throws {
         switch agent {
         case "claude":
             let url = ClaudePaths().directory.appendingPathComponent("settings.json")
             let old = FileManager.default.fileExists(atPath: url.path) ? try Data(contentsOf: url) : nil
-            let updated = try ClaudeProviderSettings.applying(old, kind: profile.kind, baseURL: profile.resolvedBaseURL(agent: agent), apiKey: apiKey ?? "")
+            let updated = try ClaudeProviderSettings.applying(
+                old,
+                kind: profile.kind,
+                baseURL: profile.resolvedBaseURL(agent: agent),
+                apiKey: apiKey ?? "",
+                model: model,
+                previousModel: previousModel
+            )
             try write(updated, to: url, replacing: old)
         case "codex":
             try rewrite(AppPaths.codexHome.appendingPathComponent("config.toml")) { text in
-                try AgentLiveConfig.codex(text, kind: profile.kind, baseURL: profile.resolvedBaseURL(agent: agent), apiKey: apiKey ?? "")
+                try AgentLiveConfig.codex(
+                    text,
+                    kind: profile.kind,
+                    baseURL: profile.resolvedBaseURL(agent: agent),
+                    apiKey: apiKey ?? "",
+                    model: model,
+                    previousModel: previousModel,
+                    format: format
+                )
             }
         case "gemini":
             let home = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".gemini")
@@ -427,7 +365,13 @@ enum AgentLiveConfigFile {
         case "antigravity":
             let url = AppPaths.antigravityConfigHome.appendingPathComponent("config.json")
             let old = FileManager.default.fileExists(atPath: url.path) ? try Data(contentsOf: url) : nil
-            let updated = try AgentLiveConfig.antigravity(old, kind: profile.kind, baseURL: profile.resolvedBaseURL(agent: agent), apiKey: apiKey ?? "")
+            let updated = try AgentLiveConfig.antigravity(
+                old,
+                kind: profile.kind,
+                baseURL: profile.resolvedBaseURL(agent: agent),
+                apiKey: apiKey ?? "",
+                format: format
+            )
             try write(updated, to: url, replacing: old)
         default:
             break

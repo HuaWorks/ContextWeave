@@ -47,15 +47,27 @@ public struct AgentProviderProfile: Codable, Equatable, Sendable {
 public enum ClaudeProviderSettings {
     public static let managedEnvKeys = ["ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL"]
 
-    public static func applying(_ data: Data?, kind: AgentProviderKind, baseURL: String, apiKey: String) throws -> Data {
+    public static func applying(
+        _ data: Data?,
+        kind: AgentProviderKind,
+        baseURL: String,
+        apiKey: String,
+        model: String? = nil,
+        previousModel: String? = nil
+    ) throws -> Data {
         let source = data ?? Data("{}".utf8)
         let object = try JSONSerialization.jsonObject(with: source)
         guard var root = object as? [String: Any], root["env"] == nil || root["env"] is [String: Any] else {
             throw AccountQuotaError.invalidResponse
         }
         var env = root["env"] as? [String: Any] ?? [:]
+        let newModel = model?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let oldModel = previousModel?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if kind == .builtin {
             for key in managedEnvKeys { env.removeValue(forKey: key) }
+            if !oldModel.isEmpty, env["ANTHROPIC_MODEL"] as? String == oldModel {
+                env.removeValue(forKey: "ANTHROPIC_MODEL")
+            }
         } else {
             let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
             let url = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -63,6 +75,11 @@ public enum ClaudeProviderSettings {
             env["ANTHROPIC_AUTH_TOKEN"] = key
             env.removeValue(forKey: "ANTHROPIC_API_KEY")
             env["ANTHROPIC_BASE_URL"] = url
+            if !newModel.isEmpty {
+                env["ANTHROPIC_MODEL"] = newModel
+            } else if !oldModel.isEmpty, env["ANTHROPIC_MODEL"] as? String == oldModel {
+                env.removeValue(forKey: "ANTHROPIC_MODEL")
+            }
         }
         root["env"] = env
         return try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys])
