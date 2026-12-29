@@ -47,15 +47,7 @@
 "settings.appearance.dark" = "Dark";
 "settings.appearance.hint" = "System follows the macOS appearance automatically. Your choice applies to every ContextWeave window and is saved in the settings file.";
 
-"settings.agents.connected" = "Configured";
-"settings.agents.notConnected" = "Not connected";
-"settings.agents.unmanaged" = "Unmanaged entry";
-"settings.agents.unreadable" = "Cannot read";
-"settings.agents.helperMissingHint" = "The registered helper no longer exists. Update the registration to repair it.";
-"settings.agents.helperMismatch" = "Different helper";
-"settings.agents.helperMissing" = "Helper missing";
 "settings.agents.refresh" = "Check again";
-"settings.agents.checking" = "Checking agent access…";
 
 "settings.capture.intro" = "Control when the app scans local session logs.";
 "settings.capture.watch" = "Watch for changes";
@@ -99,11 +91,6 @@
 "archive.messages" = "%d messages";
 "archive.close" = "Close";
 
-"settings.agents.configuredOne" = "Configuration saved";
-"settings.agents.removedOne" = "Configuration removed";
-
-
-
 "settings.section.notifications" = "Notifications";
 "settings.notifications.intro" = "Control alerts for run completion and approvals.";
 "settings.notifications.enable" = "Show notifications";
@@ -113,13 +100,11 @@
 "rail.agents" = "Agents";
 "rail.mcp" = "MCP";
 "rail.skills" = "Skills";
-"agents.page.mcp" = "MCP";
 "agents.page.installed" = "Installed";
 "agents.page.notInstalled" = "Not installed";
 "agents.page.version" = "Version";
 "agents.page.display" = "Show";
-"agents.page.displayHelp" = "Turning this off hides the agent, stops collecting new conversations, and removes its MCP entry. Turning it on shows it, collects again, and writes the MCP entry back. Existing records stay.";
-"agents.page.mcpFollowsSwitch" = "Controlled by the display switch. On writes the MCP entry; off removes it.";
+"agents.page.displayHelp" = "Turning this off hides the agent and stops collecting new conversations. Turning it on shows it and collects again. Existing records stay.";
 "agents.page.install" = "Install";
 "agents.page.viaNpm" = "Install with npm";
 "agents.page.viaScript" = "Install with the official script";
@@ -142,8 +127,8 @@
 "usage.metric.characters" = "Characters";
 "usage.selectAgent" = "Select an agent on the left to view its usage.";
 "settings.mcp.title" = "Local MCP servers";
-"settings.mcp.hint" = "Each row is an MCP server and each column is an installed agent that is currently enabled. Check a box to write that server into the agent's config; uncheck it to remove it. Config files are backed up before changes.";
-"settings.mcp.empty" = "No MCP servers were found in any agent config.";
+"settings.mcp.hint" = "Each row is an MCP server and each column is an installed agent that is currently enabled. Check a box to write that server into the agent's config; uncheck it to remove it. Config files are backed up before changes. contextweave is ContextWeave's own MCP and is managed here like any other server.";
+"settings.mcp.helperMissing" = "The contextweave-mcp helper is unavailable; the registration cannot be written.";
 "settings.mcp.server" = "MCP server";
 "settings.mcp.noAgents" = "No installed agents are enabled. Install and turn on at least one agent on the Agents page to manage its MCP servers.";
 "settings.mcp.added" = "Added %@ to %@.";

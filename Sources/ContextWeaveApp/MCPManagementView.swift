@@ -67,8 +67,6 @@ struct MCPManagementPage: View {
                 if installedAgents != nil {
                     if enabledAgents.isEmpty {
                         notice(AppLanguage.text("settings.mcp.noAgents"))
-                    } else if names.isEmpty {
-                        notice(AppLanguage.text("settings.mcp.empty"))
                     } else {
                         matrix
                     }
@@ -215,10 +213,16 @@ struct MCPManagementPage: View {
         installedAgents = AgentAppCatalog.installedIDs()
         var loaded: [String: [String: MCPServerDefinition]] = [:]
         var merged = catalog
+        // The ContextWeave MCP row is always available in the matrix; real
+        // registrations below replace this placeholder with their own summary.
+        merged["contextweave"] = MCPServerDefinition(
+            name: "contextweave",
+            config: MCPServerConfig(command: AppPaths.helperExecutable)
+        )
         for (agent, url) in files {
             let list = AgentIntegration.mcpDefinitions(agent: agent, configURL: url)
             var entries: [String: MCPServerDefinition] = [:]
-            for definition in list where definition.name != "contextweave" {
+            for definition in list {
                 entries[definition.name] = definition
                 // Keep a known definition so a row stays visible after its last checkbox is
                 // cleared, and can be configured again without recreating the page.
@@ -241,6 +245,10 @@ struct MCPManagementPage: View {
     private func toggle(agent: String, name: String) {
         guard let url = configURL(for: agent) else { return }
         let isOn = definitions[agent]?[name] != nil
+        if name == "contextweave" {
+            toggleContextWeave(agent: agent, url: url, removing: isOn)
+            return
+        }
         let definition = sourceDefinition(for: name)
         do {
             _ = try AgentIntegration.setMCPServer(
@@ -254,6 +262,32 @@ struct MCPManagementPage: View {
             let format = AppLanguage.text(isOn ? "settings.mcp.removed" : "settings.mcp.added")
             feedback = MCPMatrixFeedback(
                 text: String(format: format, name, HandoffModel.agentName(agent)),
+                isError: false
+            )
+        } catch {
+            reload()
+            feedback = MCPMatrixFeedback(text: error.localizedDescription, isError: true)
+        }
+    }
+
+    /// The ContextWeave server is a managed registration (marker env on JSON
+    /// agents, managed blocks on Codex/DSH), so it goes through `configure`
+    /// rather than the generic per-server writer.
+    private func toggleContextWeave(agent: String, url: URL, removing: Bool) {
+        if !removing && !AppPaths.helperAvailable {
+            feedback = MCPMatrixFeedback(text: AppLanguage.text("settings.mcp.helperMissing"), isError: true)
+            return
+        }
+        do {
+            _ = try AgentIntegration.configure(
+                agent: agent,
+                executable: removing ? nil : AppPaths.helperExecutable,
+                home: url.deletingLastPathComponent()
+            )
+            reload()
+            let format = AppLanguage.text(removing ? "settings.mcp.removed" : "settings.mcp.added")
+            feedback = MCPMatrixFeedback(
+                text: String(format: format, "contextweave", HandoffModel.agentName(agent)),
                 isError: false
             )
         } catch {

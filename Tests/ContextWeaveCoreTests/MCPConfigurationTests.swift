@@ -467,4 +467,15 @@ final class MCPConfigurationTests: XCTestCase {
         XCTAssertNil(cursorEntry["type"])
         XCTAssertEqual(cursorEntry["url"] as? String, "https://sse.example/sse")
     }
+
+    func testManagedContextWeaveRegistrationIsVisibleToTheMatrix() throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let expected = [("cursor", "mcp.json"), ("codex", "config.toml"), ("dsh", "cordis.patch.yml")]
+        for (agent, filename) in expected {
+            _ = try AgentIntegration.configure(agent: agent, executable: "/usr/bin/true", home: root)
+            let names = AgentIntegration.mcpDefinitions(agent: agent, configURL: root.appendingPathComponent(filename)).map(\.name)
+            XCTAssertTrue(names.contains("contextweave"), agent)
+        }
+    }
 }

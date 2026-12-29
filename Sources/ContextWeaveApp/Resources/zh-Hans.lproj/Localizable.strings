@@ -47,15 +47,7 @@
 "settings.appearance.dark" = "深色";
 "settings.appearance.hint" = "跟随系统会随 macOS 外观自动切换；选择会立即应用到所有 ContextWeave 窗口，并保存在设置文件中。";
 
-"settings.agents.connected" = "已配置";
-"settings.agents.notConnected" = "未接入";
-"settings.agents.unmanaged" = "存在未托管条目";
-"settings.agents.unreadable" = "无法读取";
-"settings.agents.helperMissingHint" = "已登记的 Helper 不存在。点击“更新接入配置”进行修复。";
-"settings.agents.helperMismatch" = "指向其他位置";
-"settings.agents.helperMissing" = "Helper 不存在";
 "settings.agents.refresh" = "重新检测";
-"settings.agents.checking" = "正在检测接入状态…";
 
 "settings.capture.intro" = "控制应用何时扫描本机会话日志。";
 "settings.capture.watch" = "监听文件变化";
@@ -99,11 +91,6 @@
 "archive.messages" = "%d 条消息";
 "archive.close" = "关闭";
 
-"settings.agents.configuredOne" = "配置已写入";
-"settings.agents.removedOne" = "配置已移除";
-
-
-
 "settings.section.notifications" = "通知";
 "settings.notifications.intro" = "控制会话运行完成和等待批准时的提醒。";
 "settings.notifications.enable" = "显示通知";
@@ -113,13 +100,11 @@
 "rail.agents" = "Agent";
 "rail.mcp" = "MCP";
 "rail.skills" = "Skills";
-"agents.page.mcp" = "MCP";
 "agents.page.installed" = "已安装";
 "agents.page.notInstalled" = "未安装";
 "agents.page.version" = "版本";
 "agents.page.display" = "显示";
-"agents.page.displayHelp" = "关掉后，这个 Agent 从左侧列表消失，停止抓取新对话，并移除 MCP 接入。打开后会重新显示、抓取，并写回 MCP。已经抓到的记录会保留。";
-"agents.page.mcpFollowsSwitch" = "由左侧的显示开关控制。打开时写入 MCP，关闭时移除。";
+"agents.page.displayHelp" = "关掉后，这个 Agent 从左侧列表消失，停止抓取新对话。打开后会重新显示并继续抓取。已经抓到的记录会保留。";
 "agents.page.install" = "安装";
 "agents.page.viaNpm" = "通过 npm 安装";
 "agents.page.viaScript" = "通过官方脚本安装";
@@ -142,8 +127,8 @@
 "usage.metric.characters" = "字符数";
 "usage.selectAgent" = "选择左侧的 Agent 查看用量。";
 "settings.mcp.title" = "本机 MCP";
-"settings.mcp.hint" = "每一行是一个 MCP 服务，每一列是当前已安装并开启的 Agent。勾选会把该服务写入对应 Agent 的配置，取消勾选会从该 Agent 的配置中移除。修改前会备份原文件。";
-"settings.mcp.empty" = "没有在任何 Agent 配置里读到 MCP 服务。";
+"settings.mcp.hint" = "每一行是一个 MCP 服务，每一列是当前已安装并开启的 Agent。勾选会把该服务写入对应 Agent 的配置，取消勾选会从该 Agent 的配置中移除。修改前会备份原文件。contextweave 是 ContextWeave 自带的 MCP，也在这里统一管理。";
+"settings.mcp.helperMissing" = "contextweave-mcp Helper 不可用，无法写入接入配置。";
 "settings.mcp.server" = "MCP 服务";
 "settings.mcp.noAgents" = "当前没有已安装并开启的 Agent。请先在 Agent 页面安装并开启至少一个 Agent，再管理它的 MCP 服务。";
 "settings.mcp.added" = "已将 %@ 配置到 %@。";

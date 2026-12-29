@@ -56,7 +56,8 @@ public struct MCPServerDefinition: Equatable, Sendable, Identifiable {
 
 extension AgentIntegration {
     /// Read every MCP server definition from one agent's local configuration.
-    /// `contextweave` is included here; the matrix UI filters its own managed entry.
+    /// `contextweave` is included here; the matrix shows it as a regular row and
+    /// toggles it through the managed registration written by `configure`.
     public static func mcpDefinitions(agent: String, configURL: URL) -> [MCPServerDefinition] {
         guard let text = try? String(contentsOf: configURL, encoding: .utf8) else { return [] }
         switch agent {
@@ -79,7 +80,7 @@ extension AgentIntegration {
         enabled: Bool
     ) throws -> [String] {
         guard !name.isEmpty, name != "contextweave" else {
-            throw CaptureError.invalid("Manage the ContextWeave MCP server from Agent Access")
+            throw CaptureError.invalid("Manage the ContextWeave MCP server from the MCP matrix")
         }
         switch agent {
         case "cursor", "antigravity", "claude":

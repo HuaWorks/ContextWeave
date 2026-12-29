@@ -5,7 +5,6 @@ import ContextWeaveCore
 struct AgentConfigurationPage: View {
     @EnvironmentObject private var store: SettingsStore
     @State private var installs: [AgentInstallInfo] = []
-    @State private var statuses: [AgentConnectionStatus] = []
     @State private var selectedAgent: String?
     @State private var feedback: AgentConfigFeedback?
     @State private var probeGeneration = 0
@@ -13,8 +12,6 @@ struct AgentConfigurationPage: View {
 
     private static let versionColumn: CGFloat = 86
     private static let toggleColumn: CGFloat = 48
-    private var currentHelper: String { AppPaths.helperExecutable }
-    private var helperAvailable: Bool { AppPaths.helperAvailable }
     private var installed: [AgentInstallInfo] { installs.filter(\.installed) }
     private var missing: [AgentInstallInfo] { installs.filter { !$0.installed } }
 
@@ -90,7 +87,6 @@ struct AgentConfigurationPage: View {
 
     private func agentDetail(_ item: AgentInstallInfo) -> some View {
         let spec = AgentAppCatalog.spec(item.agent)
-        let status = statuses.first { $0.agent == item.agent }
         return ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 HStack(spacing: 12) {
@@ -116,23 +112,6 @@ struct AgentConfigurationPage: View {
                     AgentProviderEditor(agent: item.agent).id(item.agent)
                     if ["claude", "codex", "gemini", "grokbuild", "antigravity"].contains(item.agent) {
                         AgentQuotaBlock(agent: item.agent).id(item.agent)
-                    }
-                }
-                if spec?.managesMCP == true {
-                    configCard(AppLanguage.text("agents.page.mcp")) {
-                        if let status {
-                            Label(stateLabel(status), systemImage: status.state == .connected ? "checkmark.circle.fill" : "circle.dashed")
-                                .font(.callout)
-                                .foregroundStyle(status.state == .connected ? Color.green : Weave.muted)
-                            Text(AppLanguage.text("agents.page.mcpFollowsSwitch"))
-                                .font(.caption)
-                                .foregroundStyle(Weave.muted)
-                                .fixedSize(horizontal: false, vertical: true)
-                        } else {
-                            Text(AppLanguage.text("settings.agents.checking"))
-                                .font(.caption)
-                                .foregroundStyle(Weave.muted)
-                        }
                     }
                 }
             }
@@ -255,15 +234,6 @@ struct AgentConfigurationPage: View {
             },
             set: { shown in
                 guard item.installed else { return }
-                let managesMCP = AgentAppCatalog.spec(item.agent)?.managesMCP == true
-                if managesMCP {
-                    guard !shown || helperAvailable else {
-                        feedback = AgentConfigFeedback(text: AppLanguage.text("settings.agents.helperMissingHint"), isError: true)
-                        return
-                    }
-                    configure(agents: [item.agent], removing: !shown)
-                    guard feedback?.isError != true else { return }
-                }
                 store.update {
                     if shown {
                         $0.hiddenAgents.remove(item.agent)
@@ -309,12 +279,6 @@ struct AgentConfigurationPage: View {
         let generation = probeGeneration
         AgentAppCatalog.invalidateInstalledCache()
         installs = AgentAppCatalog.snapshot()
-        statuses = AgentIntegration.status(codexHome: AppPaths.codexHome, dshHome: AppPaths.dshHome)
-            + [
-                AgentIntegration.cursorStatus(home: AppPaths.cursorHome),
-                AgentIntegration.antigravityStatus(home: AppPaths.antigravityConfigHome),
-                AgentIntegration.claudeStatus(home: AppPaths.claudeConfigHome)
-            ]
         let jobs = installs.compactMap { item -> (String, String)? in
             guard item.installed, item.readsVersion, item.version == nil, let path = item.path, !path.hasSuffix(".app") else { return nil }
             return (item.agent, path)
@@ -336,45 +300,6 @@ struct AgentConfigurationPage: View {
         }
     }
 
-    private func configure(agents: [String], removing: Bool = false) {
-        let homes = [
-            "codex": AppPaths.codexHome,
-            "dsh": AppPaths.dshHome,
-            "cursor": AppPaths.cursorHome,
-            "antigravity": AppPaths.antigravityConfigHome,
-            "claude": AppPaths.claudeConfigHome
-        ]
-        var messages: [String] = []
-        var failed = false
-        for agent in agents {
-            guard let home = homes[agent] else { continue }
-            do {
-                _ = try AgentIntegration.configure(agent: agent, executable: removing ? nil : currentHelper, home: home)
-                messages.append("\(HandoffModel.agentName(agent)): \(AppLanguage.text(removing ? "settings.agents.removedOne" : "settings.agents.configuredOne"))")
-            } catch {
-                failed = true
-                messages.append("\(HandoffModel.agentName(agent)): \(error.localizedDescription)")
-            }
-        }
-        feedback = AgentConfigFeedback(text: messages.joined(separator: "\n"), isError: failed)
-        reload()
-    }
-
-    private func stateLabel(_ status: AgentConnectionStatus) -> String {
-        switch status.state {
-        case .notConfigured:
-            return AppLanguage.text("settings.agents.notConnected")
-        case .unmanaged:
-            return AppLanguage.text("settings.agents.unmanaged")
-        case .unreadable:
-            return AppLanguage.text("settings.agents.unreadable")
-        case .connected:
-            guard let helper = status.helperPath else { return AppLanguage.text("settings.agents.connected") }
-            if !FileManager.default.isExecutableFile(atPath: helper) { return AppLanguage.text("settings.agents.helperMissing") }
-            if helper != currentHelper { return AppLanguage.text("settings.agents.helperMismatch") }
-            return AppLanguage.text("settings.agents.connected")
-        }
-    }
 }
 
 private struct AgentConfigFeedback {
