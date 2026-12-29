@@ -49,7 +49,7 @@
 "settings.open" = "设置…";
 "settings.cancel" = "取消";
 "settings.scanNow" = "立即扫描";
-"settings.section.agents" = "Agent 接入";
+"settings.section.agents" = "Agent";
 "settings.section.capture" = "采集";
 "settings.section.about" = "更新与关于";
 "settings.section.appearance" = "外观";
@@ -61,7 +61,7 @@
 "settings.appearance.hint" = "跟随系统会随 macOS 外观自动切换；选择会立即应用到所有 ContextWeave 窗口，并保存在设置文件中。";
 
 
-"settings.agents.intro" = "为 Codex、DeepSeek Harness、Cursor、Antigravity 与 Claude Code 写入本地 MCP 服务配置；写入前会备份原文件。";
+"settings.agents.intro" = "每个 Agent 可以单独启用，也可以从侧栏藏起来。关掉后不再采集，已有会话会从列表里暂时隐藏。Claude Code 和 Codex 的登录额度也在这里查询。";
 "settings.agents.connect" = "接入全部 Agent";
 "settings.agents.update" = "更新全部接入";
 "settings.agents.remove" = "移除全部接入";

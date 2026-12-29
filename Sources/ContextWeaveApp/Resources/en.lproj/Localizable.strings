@@ -49,7 +49,7 @@
 "settings.open" = "Settings…";
 "settings.cancel" = "Cancel";
 "settings.scanNow" = "Scan now";
-"settings.section.agents" = "Agent Access";
+"settings.section.agents" = "Agents";
 "settings.section.capture" = "Capture";
 "settings.section.about" = "Updates & About";
 "settings.section.appearance" = "Appearance";
@@ -61,7 +61,7 @@
 "settings.appearance.hint" = "System follows the macOS appearance automatically. Your choice applies to every ContextWeave window and is saved in the settings file.";
 
 
-"settings.agents.intro" = "ContextWeave registers a local MCP server with Codex, DeepSeek Harness, Cursor, Antigravity, and Claude Code. It updates each configuration file and backs it up first.";
+"settings.agents.intro" = "Turn each agent on or off, and choose which ones appear in the sidebar. A turned-off agent stops capture, and its existing sessions stay out of the lists until you turn it back on. Claude Code and Codex quota is queried here too.";
 "settings.agents.connect" = "Connect all agents";
 "settings.agents.update" = "Update all registrations";
 "settings.agents.remove" = "Remove all registrations";

@@ -21,12 +21,11 @@ final class RunNotifier: NSObject, UNUserNotificationCenterDelegate, @unchecked 
         let changed = enabled != value
         enabled = value
         lock.unlock()
+        guard Self.notificationsAvailable else { return }
         let center = UNUserNotificationCenter.current()
         center.delegate = self
         if value {
-            if Self.notificationsAvailable {
-                center.requestAuthorization(options: [.alert, .sound]) { _, _ in }
-            }
+            center.requestAuthorization(options: [.alert, .sound]) { _, _ in }
         } else if changed {
             center.removeAllPendingNotificationRequests()
             center.removeAllDeliveredNotifications()
