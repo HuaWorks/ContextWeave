@@ -8,7 +8,7 @@ if [[ ! "$APPLE_TEAM_ID" =~ ^[A-Z0-9]{10}$ ]]; then
     exit 1
 fi
 
-work=$(mktemp -d "$RUNNER_TEMP/sparkle-feed.XXXXXX")
+work=$(mktemp -d "$RUNNER_TEMP/sparkle-appcast.XXXXXX")
 mount="$work/mount"
 mounted=false
 cleanup() {
