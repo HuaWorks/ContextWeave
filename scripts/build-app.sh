@@ -14,9 +14,14 @@ if [ "${CONTEXTWEAVE_PUBLIC_UPDATES:-0}" = 1 ]; then
     update_settings='<key>SURequireSignedFeed</key><true/>
 <key>SUVerifyUpdateBeforeExtraction</key><true/>'
 fi
-./scripts/swift-local.sh build -c release --product ContextWeave
-./scripts/swift-local.sh build -c release --product contextweave-mcp
-binary_path=$(./scripts/swift-local.sh build -c release --show-bin-path)
+arch=${CONTEXTWEAVE_ARCH:-$(uname -m)}
+case "$arch" in arm64|x86_64) ;; *) echo "Unsupported architecture: $arch" >&2; exit 1;; esac
+./scripts/swift-local.sh build -c release --arch "$arch" --product ContextWeave
+./scripts/swift-local.sh build -c release --arch "$arch" --product contextweave-mcp
+binary_path=$(./scripts/swift-local.sh build -c release --arch "$arch" --show-bin-path)
+for binary in ContextWeave contextweave-mcp; do
+    xcrun lipo "$binary_path/$binary" -verify_arch "$arch"
+done
 app_dir="$PWD/dist/ContextWeave.app"
 mkdir -p "$app_dir/Contents/MacOS" "$app_dir/Contents/Frameworks"
 framework=$(find .build/artifacts -type d -name Sparkle.framework -path "*macos*" -print -quit)
