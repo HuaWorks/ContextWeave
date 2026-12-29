@@ -100,8 +100,8 @@ public actor HandoffService {
     }
     public func watchMemory(_ id: SessionID, model: MemoryModelConfiguration?) throws { try store.watch(id, model: model) }
     public func memoryCoverage(_ id: SessionID, minimumNewMessages: Int? = nil) throws -> MemoryCoverage {
-        let settings = SettingsFile.load()
-        return try store.memoryCoverage(id, model: settings.memoryModel, minimumNewMessages: minimumNewMessages ?? settings.memoryAutoUpdateMessageThreshold)
+        // Older installations may still have subscriptions. This build only reads saved summaries.
+        try store.memoryCoverage(id, includeWatch: false, minimumNewMessages: minimumNewMessages ?? AppSettings.defaultMemoryMessageThreshold)
     }
 
     /// Bounded automatic catch-up. Never silently jumps past an uncovered gap.
@@ -413,10 +413,14 @@ public actor HandoffService {
         try store.list(project: project.map(resolveProjectReference))
     }
     /// Prepare privacy-safe display data off the UI actor, once per refresh.
+    public func codexProjectCatalog() -> CodexProjectCatalog {
+        AgentIdentityCatalog.codexProjects(home: configuration.codexRoot.deletingLastPathComponent())
+    }
+
     public func displaySessions() throws -> [SessionSummary] {
         let bindings = try store.workspaces()
         let paths = Dictionary(grouping: bindings, by: \.projectID).mapValues { $0.map(\.path) }
-        return try store.list().map { item in
+        return try store.list(limit: -1).map { item in
             let redactor = PathRedactor(workspacePaths: item.stableProjectID.flatMap { paths[$0] } ?? [])
             return SessionSummary(source: item.source, projectID: item.projectID, stableProjectID: item.stableProjectID, title: redactor.redact(item.title), messageCount: item.messageCount, lastActivity: item.lastActivity, runState: item.runState, archivedAt: item.archivedAt)
         }
@@ -521,6 +525,7 @@ public actor HandoffService {
         return summary.stableProjectID == projectID
     }
     public func stats() throws -> StoreStats { try store.stats(databaseURL: configuration.databaseURL) }
+    public func usageByAgent() throws -> [AgentUsageRecord] { try store.usageByAgent() }
     public func session(_ id: SessionID) throws -> Session? { try store.get(id) }
     public func summary(_ id: SessionID) throws -> SessionSummary? { try store.summary(id) }
     public func messagePage(_ id: SessionID, offset: Int, limit: Int) throws -> (source: SessionSource, projectID: String?, total: Int, messages: [SessionMessage])? {

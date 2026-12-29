@@ -169,6 +169,13 @@ jobs:
           else
             printf '### Apple is still reviewing the DMG\n\nResume again with run ID `%s`.\n' "$SOURCE_RUN" >> "$GITHUB_STEP_SUMMARY"
           fi
+      - name: Sign and verify Sparkle release asset
+        if: steps.finish.outputs.accepted == 'true' && steps.source.outputs.tag != ''
+        env:
+          RELEASE_TAG: ${{ steps.source.outputs.tag }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+        run: ./scripts/sign-appcast.sh
       - name: Upload notarized DMG
         if: steps.finish.outputs.accepted == 'true'
         uses: actions/upload-artifact@v4
@@ -177,6 +184,7 @@ jobs:
           path: |
             dist/final/*.dmg
             dist/final/*.sha256
+            dist/final/appcast.xml
           if-no-files-found: error
       - name: Create draft release for the original tag
         if: steps.finish.outputs.accepted == 'true' && steps.source.outputs.tag != ''
@@ -188,6 +196,6 @@ jobs:
             echo "Release $RELEASE_TAG already exists. The notarized DMG is available as a workflow artifact."
             exit 0
           fi
-          gh release create "$RELEASE_TAG" dist/final/*.dmg dist/final/*.sha256 \
+          gh release create "$RELEASE_TAG" dist/final/*.dmg dist/final/*.sha256 dist/final/appcast.xml \
             --draft --verify-tag --title "$RELEASE_TAG" \
             --notes 'This macOS package is signed with Developer ID and notarized by Apple. This draft requires review before publication.'

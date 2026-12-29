@@ -8,7 +8,9 @@ permissions:
   contents: read
 jobs:
   build-and-test:
-    runs-on: macos-15
+    # Keep regression checks available when hosted ARM runners are saturated.
+    # The separate release workflow still builds and tests on Apple silicon.
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
       - name: Toolchain

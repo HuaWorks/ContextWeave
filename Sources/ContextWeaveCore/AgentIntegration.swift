@@ -1,5 +1,19 @@
 import Foundation
 
+public struct MCPServerListing: Equatable, Sendable, Identifiable {
+    public var agent: String
+    public var name: String
+    /// Command file name only. Arguments and environment values stay out of the listing.
+    public var summary: String
+    public var id: String { "\(agent)|\(name)" }
+
+    public init(agent: String, name: String, summary: String) {
+        self.agent = agent
+        self.name = name
+        self.summary = summary
+    }
+}
+
 public struct AgentConnectionStatus: Equatable, Sendable {
     public enum State: Equatable, Sendable {
         case notConfigured
@@ -138,6 +152,74 @@ extension AgentIntegration {
         return AgentConnectionStatus(agent: agent, configPath: url.path, state: .connected, helperPath: server["command"] as? String, detail: nil)
     }
 
+    /// Names of MCP servers in a local config. Environment values and arguments are not returned.
+    public static func mcpInventory(agent: String, configURL: URL) -> [MCPServerListing] {
+        guard let text = try? String(contentsOf: configURL, encoding: .utf8) else { return [] }
+        if let root = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any],
+           let servers = root["mcpServers"] as? [String: Any] {
+            return servers.keys.sorted().map { name in
+                let command = ((servers[name] as? [String: Any])?["command"] as? String).map { URL(fileURLWithPath: $0).lastPathComponent } ?? ""
+                return MCPServerListing(agent: agent, name: name, summary: command)
+            }
+        }
+        if text.contains("[mcp_servers.") { return tomlInventory(agent: agent, text: text) }
+        return yamlInventory(agent: agent, text: text)
+    }
+
+    /// Copies one JSON `mcpServers` entry into other JSON configs. Existing names are left unchanged.
+    public static func copyJSONMCPServer(_ name: String, from source: URL, to destinations: [URL]) throws -> [String] {
+        let sourceText = try String(contentsOf: source, encoding: .utf8)
+        guard let root = try JSONSerialization.jsonObject(with: Data(sourceText.utf8)) as? [String: Any],
+              let servers = root["mcpServers"] as? [String: Any],
+              let entry = servers[name] else {
+            throw CaptureError.invalid("MCP server \(name) was not found")
+        }
+        var messages: [String] = []
+        for url in destinations where url.standardizedFileURL != source.standardizedFileURL {
+            let old = FileManager.default.fileExists(atPath: url.path) ? ((try? String(contentsOf: url, encoding: .utf8)) ?? "") : ""
+            let base = old.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "{}" : old
+            guard var destinationRoot = try? JSONSerialization.jsonObject(with: Data(base.utf8)) as? [String: Any] else {
+                messages.append("Skipped unreadable \(url.lastPathComponent)")
+                continue
+            }
+            var destinationServers = destinationRoot["mcpServers"] as? [String: Any] ?? [:]
+            if destinationServers[name] != nil {
+                messages.append("Already present in \(url.lastPathComponent)")
+                continue
+            }
+            destinationServers[name] = entry
+            destinationRoot["mcpServers"] = destinationServers
+            let rendered = String(decoding: try JSONSerialization.data(withJSONObject: destinationRoot, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]), as: UTF8.self) + "\n"
+            if let backup = try backup(url) { messages.append("Backup: \(backup)") }
+            try write(rendered, to: url)
+            messages.append("Copied \(name) to \(url.lastPathComponent)")
+        }
+        return messages
+    }
+
+    private static func tomlInventory(agent: String, text: String) -> [MCPServerListing] {
+        text.split(separator: "\n").compactMap { line in
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            guard trimmed.hasPrefix("[mcp_servers."), trimmed.hasSuffix("]"), !trimmed.contains(".env]") else { return nil }
+            let name = String(trimmed.dropFirst("[mcp_servers.".count).dropLast())
+            guard !name.isEmpty, !name.contains(".") else { return nil }
+            return MCPServerListing(agent: agent, name: name, summary: "")
+        }
+    }
+
+    private static func yamlInventory(agent: String, text: String) -> [MCPServerListing] {
+        var seen: [String] = []
+        for line in text.split(separator: "\n") {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            for key in ["serverName:"] {
+                guard trimmed.hasPrefix(key) else { continue }
+                let name = trimmed.dropFirst(key.count).trimmingCharacters(in: .whitespaces).trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+                if !name.isEmpty, !seen.contains(name) { seen.append(name) }
+            }
+        }
+        return seen.map { MCPServerListing(agent: agent, name: $0, summary: "") }
+    }
+
     private static func configureJSON(agent: String, label: String, url: URL, executable: String?) throws -> [String] {
         if let executable, (!executable.hasPrefix("/") || !FileManager.default.isExecutableFile(atPath: executable)) {
             throw CaptureError.invalid("MCP helper must be an existing absolute executable path")
@@ -171,6 +253,15 @@ extension AgentIntegration {
             if line.hasPrefix("[") && line != "[mcp_servers.contextweave.env]" { break }
             end += 1
         }
+        let markerLines = lines.indices.filter { lines[$0].trimmingCharacters(in: .whitespaces) == endMarker }
+        let insideMarkers = markerLines.filter { $0 > start && $0 < end }
+        let outsideMarkers = markerLines.filter { $0 < start || $0 >= end }
+        // Codex keeps a comment it moved out of the table. One stray end marker is still ours.
+        guard insideMarkers.count + outsideMarkers.count <= 1 else { return current }
+        if let stray = outsideMarkers.first {
+            guard stray > start else { return current }
+            lines.remove(at: stray)
+        }
         var fields: [String: String] = [:]
         var inEnvironment = false
         var endMarkers = 0
@@ -187,20 +278,20 @@ extension AgentIntegration {
             guard fields[key] == nil else { return current }
             fields[key] = line[line.index(after: separator)...].trimmingCharacters(in: .whitespaces)
         }
+        let args = fields.removeValue(forKey: "args")
         guard let command = fields.removeValue(forKey: "command"),
               let path = try? JSONDecoder().decode(String.self, from: Data(command.utf8)),
               path.hasPrefix("/"),
-              fields.removeValue(forKey: "args") == "[]",
-              fields.removeValue(forKey: "startup_timeout_sec") == "60",
-              fields.removeValue(forKey: "tool_timeout_sec") == "120" else { return current }
+              args == nil || args == "[]",
+              tomlNumber(fields.removeValue(forKey: "startup_timeout_sec"), equals: 60),
+              tomlNumber(fields.removeValue(forKey: "tool_timeout_sec"), equals: 120) else { return current }
         let inlineEnv = fields.removeValue(forKey: "env")
         let nestedEnv = fields.removeValue(forKey: "env.CONTEXTWEAVE_MANAGED")
         let owned = (inlineEnv?.filter { !$0.isWhitespace } == "{CONTEXTWEAVE_MANAGED=\"1\"}" && nestedEnv == nil)
             || (nestedEnv == "\"1\"" && inlineEnv == nil)
         let legacy = inlineEnv == nil && nestedEnv == nil && endMarkers == 1
             && URL(fileURLWithPath: path).lastPathComponent == "contextweave-mcp"
-        guard fields.isEmpty, (owned || legacy), endMarkers <= 1,
-              normalized.components(separatedBy: endMarker).count - 1 == endMarkers else { return current }
+        guard fields.isEmpty, (owned || legacy), endMarkers <= 1 else { return current }
         // Keep trailing blank lines and the following table outside the managed range.
         while end > start + 1 && lines[end - 1].trimmingCharacters(in: .whitespaces).isEmpty { end -= 1 }
         let body = lines[start..<end].filter { $0.trimmingCharacters(in: .whitespaces) != endMarker }
@@ -401,6 +492,15 @@ extension AgentIntegration {
             return path
         }
         return nil
+    }
+
+    /// Codex rewrites `60` as `60.0` when it saves the file.
+    private static func tomlNumber(_ raw: String?, equals expected: Double) -> Bool {
+        guard let raw else { return false }
+        let trimmed = raw.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty, trimmed.allSatisfy({ $0.isNumber || $0 == "." }),
+              let value = Double(trimmed) else { return false }
+        return value == expected
     }
 
     private static func backup(_ url: URL) throws -> String? {

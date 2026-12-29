@@ -21,13 +21,14 @@ struct ContextWeaveApp: App {
             ContentView()
                 .environmentObject(settings)
                 .environmentObject(model)
+                .environment(\.locale, AppLanguage.locale(for: settings.settings.language))
                 .contextWeaveAppearance(settings.settings.appearance)
                 .frame(minWidth: 1040, idealWidth: 1280, minHeight: 680, idealHeight: 800)
         }
         .defaultSize(width: 1280, height: 800)
         .commands {
             CommandGroup(after: .appInfo) {
-                Button(String(localized: "updates.check", bundle: .appResources)) {
+                Button(AppLanguage.text("updates.check")) {
                     updates.checkForUpdates()
                 }
                 .disabled(!updates.canCheckForUpdates)
@@ -39,6 +40,7 @@ struct ContextWeaveApp: App {
                 .environmentObject(settings)
                 .environmentObject(model)
                 .environmentObject(updates)
+                .environment(\.locale, AppLanguage.locale(for: settings.settings.language))
                 .contextWeaveAppearance(settings.settings.appearance)
         }
     }

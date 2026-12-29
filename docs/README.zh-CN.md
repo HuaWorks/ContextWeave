@@ -49,7 +49,6 @@ ContextWeave 给这些 Agent 一份**共享的本地项目记忆**——不上�
 | **按项目组织，而不是按聊天窗口** | 会话绑定稳定的项目身份。即使项目来自不同 Agent，进度记录和检索到的历史也仍然属于同一个项目。 |
 | **本地优先** | 源日志只读；会话保存在本地 SQLite；生成的交接内容会隐藏工作区绝对路径。没有 ContextWeave 账号，也没有托管服务。 |
 | **为真实日志设计** | 增量采集、Codex/Harness 压缩日志、并发扫描、分页历史、实时运行状态和已归档会话。 |
-| **可选的模型记忆** | 按 Agent 或按会话开启模型摘要。它记录覆盖范围，并引用原始消息，而不是把历史替换成一个无法追溯的黑盒。 |
 
 ## 支持的 Agent
 
@@ -96,13 +95,15 @@ GUI 和 MCP helper 共用同一个本地数据库。Agent 通过 stdio 启动 MC
 - 预编译 DMG 面向 Apple 芯片；其他 Mac 请从源码构建
 - 采集和交接不需要 Node、模型 API Key 或远程服务
 
+正式版可在设置中检查更新或开启自动检查。旧版首次升级后，可能需要再检查一次更新才能升到最新版。
+
 ### 接入 Agent
 
-1. 打开 **Settings → Agent Access**。
-2. 点击 **Configure detected agents**，或分别配置 Codex、Claude Code、Cursor、DeepSeek Harness 和 Antigravity。
-3. 重启对应 Agent，让它加载 `contextweave` MCP server。
+1. 在侧栏打开 **Agent**，选择已安装的工具。
+2. 查看 MCP 状态，开启 **显示** 以注册 ContextWeave。如果开关已开启但尚未配置，先关闭再开启。
+3. 重启对应 Agent 或重新加载 MCP，再新建会话。
 
-只有点击按钮后 ContextWeave 才会写入 MCP 配置；它会保留其他 server，并在修改前备份文件。
+对支持采集和 MCP 的 Agent，关闭显示会停止采集、隐藏历史会话并移除托管的注册项。已有会话保留在本机。服务商设置单独管理，保存时可能将密钥写入 Agent 自身的配置文件，请妥善保管配置及其备份。
 
 ### 用一句 Prompt 完成交接
 
@@ -137,13 +138,12 @@ continue from the next step.
 - **源文件只读。** ContextWeave 不会修改 Agent 的会话文件。
 - **本地 SQLite。** 数据库和设置位于 `~/Library/Application Support/ContextWeave/`。
 - **路径脱敏。** 交接内容会把绑定的工作区路径替换成 `[PROJECT]`，其他本地路径替换成 `[LOCAL_PATH]`。
-- **模型能力可选。** 只有你开启模型记忆提取时，才会把脱敏后的用户/助手文本发送到你配置的 provider，并保留本地来源引用。
 
 脱敏是尽力而为。把上下文分享到本机之外前，请先检查内容。详见[存储与安全说明](handoff.md#storage-and-capture)。
 
 ## 项目状态
 
-ContextWeave 仍在活跃开发中。会话采集、项目级 MCP 交接、模型记忆、已归档会话和原生设置已经实现；全文搜索和跨设备同步仍在计划中。Agent 的日志格式并不公开且可能变化，adapter 会随着上游工具演进而更新。
+ContextWeave 仍在活跃开发中。会话采集、项目级 MCP 交接、已归档会话和原生设置已经实现；全文搜索和跨设备同步仍在计划中。Agent 的日志格式并不公开且可能变化，adapter 会随着上游工具演进而更新。
 
 ## 文档
 

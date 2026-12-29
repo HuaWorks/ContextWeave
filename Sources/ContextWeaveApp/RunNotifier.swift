@@ -21,6 +21,7 @@ final class RunNotifier: NSObject, UNUserNotificationCenterDelegate, @unchecked 
         let changed = enabled != value
         enabled = value
         lock.unlock()
+        guard Self.notificationsAvailable else { return }
         let center = UNUserNotificationCenter.current()
         center.delegate = self
         if value {
@@ -32,6 +33,7 @@ final class RunNotifier: NSObject, UNUserNotificationCenterDelegate, @unchecked 
     }
 
     func start() {
+        guard Self.notificationsAvailable else { return }
         let center = UNUserNotificationCenter.current()
         center.delegate = self
         guard isEnabled else { return }
@@ -40,6 +42,10 @@ final class RunNotifier: NSObject, UNUserNotificationCenterDelegate, @unchecked 
 
     func deliver(title: String, subtitle: String? = nil, body: String, session: SessionID? = nil) {
         guard isEnabled else { return }
+        guard Self.notificationsAvailable else {
+            Self.banner(title: title, subtitle: subtitle, body: body)
+            return
+        }
         let center = UNUserNotificationCenter.current()
         center.getNotificationSettings { settings in
             guard self.isEnabled else { return }
@@ -70,6 +76,11 @@ final class RunNotifier: NSObject, UNUserNotificationCenterDelegate, @unchecked 
         let info = response.notification.request.content.userInfo
         guard let agent = info["agent"] as? String, let externalID = info["externalID"] as? String else { return }
         onOpen?(agent, externalID)
+    }
+
+    /// UserNotifications requires an app bundle. Xcode and SwiftPM launch the bare executable.
+    private static var notificationsAvailable: Bool {
+        Bundle.main.bundleURL.pathExtension == "app"
     }
 
     private static func post(title: String, subtitle: String?, body: String, session: SessionID?) {
