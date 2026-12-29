@@ -102,6 +102,8 @@ struct ContentView: View {
     var body: some View {
         HStack(spacing: 0) {
             AppRail(selectedTab: $selectedTab, sideTool: $sideTool)
+                // Rebuild cached accessibility labels and help text when the language changes.
+                .id(settings.settings.language)
             content
         }
         .background(Weave.canvas)

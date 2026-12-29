@@ -28,12 +28,80 @@ final class MemoryCoverageTests: XCTestCase {
         XCTAssertEqual(sqlite3_exec(db, sql, nil, nil, nil), SQLITE_OK)
     }
 
-    func testCoverageAppendMutationAndAutoUpdateStates() throws {
+    private func scalar(_ root: URL, _ query: String) throws -> Int {
+        var db: OpaquePointer?
+        let path = root.appendingPathComponent("db.sqlite").path
+        guard sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else {
+            sqlite3_close(db)
+            throw CaptureError.invalid("Cannot reopen test database")
+        }
+        defer { sqlite3_close(db) }
+        var statement: OpaquePointer?
+        defer { sqlite3_finalize(statement) }
+        guard sqlite3_prepare_v2(db, query, -1, &statement, nil) == SQLITE_OK,
+              sqlite3_step(statement) == SQLITE_ROW else {
+            throw CaptureError.invalid("Cannot read fixture value")
+        }
+        return Int(sqlite3_column_int64(statement, 0))
+    }
+
+    // Frozen digests for the old JSON-encoded message prefixes, independent of production code.
+    private func seedCheckpoint(_ root: URL, _ store: SessionStore, _ id: SessionID, includesTool: Bool) throws {
+        let project = try XCTUnwrap(store.summary(id)?.stableProjectID)
+        let count = includesTool ? 3 : 2
+        let digest = includesTool
+            ? "4d1a88fbdffd2f4c9c040ff409270622efd382bb56d07e56fb4e59c3b3b108bb"
+            : "aa2fe463ba79f1203daf919dd2e63af5dcba74f2da8e499ef72d0dc6d0fa40b9"
+        try sql(root, """
+            INSERT INTO memories(id,stable_project_id,agent,external_id,kind,content,updated_at,status,scope)
+            VALUES('semantic-checkpoint|codex|selected','\(project)','codex','selected','summary','Saved summary',1,'checkpoint','session');
+            INSERT INTO semantic_coverage VALUES('codex','selected',\(count),2,'\(count)','\(digest)',1);
+            """)
+    }
+
+    func testHistoricalConflictSurvivesReopenAndBlocksConfirmation() async throws {
+        let (root, store, id) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try append([message(1)], store: store, id: id, root: root)
+        let project = try XCTUnwrap(store.summary(id)?.stableProjectID)
+        try sql(root, """
+            INSERT INTO memories(id,stable_project_id,agent,external_id,kind,content,updated_at,status,scope) VALUES
+            ('old','\(project)','codex','selected','decision','Use SQLite',1,'confirmed','project'),
+            ('new','\(project)','codex','selected','decision','Use PostgreSQL',2,'candidate','session');
+            INSERT INTO memory_conflicts(candidate_id,confirmed_id,reason,relation) VALUES('new','old','Database change','contradicts');
+            """)
+        let reopened = try service(root)
+        let context = try await reopened.context(project: project, targetAgent: "claude", sessionID: id)
+        XCTAssertTrue(context.contains("Database change"))
+        XCTAssertTrue(context.contains("Use SQLite"))
+        XCTAssertFalse(context.contains("Use PostgreSQL"))
+        XCTAssertThrowsError(try store.setMemoryStatus(id: "new", status: "confirmed"))
+        try await reopened.replaceMemory("old", with: "new")
+        XCTAssertTrue(try store.memoryConflicts().isEmpty)
+        XCTAssertEqual(try store.memories(agent: id.agent, externalID: id.externalID).first { $0.id == "new" }?.status, "confirmed")
+    }
+
+    func testCaptureLeavesExistingQueueAndSubscriptionUntouched() throws {
+        let (root, store, id) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try append([message(1)], store: store, id: id, root: root)
+        try sql(root, """
+            INSERT INTO semantic_watch(agent,external_id,endpoint,model,dirty,revision)
+            VALUES('codex','selected','https://example.invalid','legacy',0,7);
+            INSERT INTO memory_jobs VALUES('codex','selected');
+            """)
+        try append([message(2)], store: store, id: id, root: root)
+        XCTAssertEqual(try scalar(root, "SELECT COUNT(*) FROM semantic_watch WHERE dirty=0 AND revision=7 AND enabled=1"), 1)
+        XCTAssertEqual(try scalar(root, "SELECT COUNT(*) FROM memory_jobs"), 1)
+        XCTAssertEqual(try store.memoryCoverage(id).autoUpdate, "off")
+        XCTAssertEqual(try store.messages(id, offset: 0, limit: nil).count, 2)
+    }
+
+    func testHistoricalCoverageAfterAppendAndMutation() throws {
         let (root, store, id) = try fixture(); defer { try? FileManager.default.removeItem(at: root) }
         try append([message(1), message(2, role: .tool), message(3, role: .assistant)], store: store, id: id, root: root)
         XCTAssertEqual(try store.memoryCoverage(id).status, "missing")
-        let expected = try store.semanticPage(id, offset: 0, limit: 40)
-        try store.saveSemanticMemory(.init(checkpoint: "A summary", candidates: []), session: id, expected: expected)
+        try seedCheckpoint(root, store, id, includesTool: true)
         let current = try store.memoryCoverage(id)
         XCTAssertEqual(current.status, "current"); XCTAssertEqual(current.coveredMessages, 3)
         XCTAssertEqual(current.coveredDialogueMessages, 2); XCTAssertEqual(current.lastCoveredMessageID, "3")
@@ -41,27 +109,11 @@ final class MemoryCoverageTests: XCTestCase {
         try append([message(4)], store: store, id: id, root: root)
         let stale = try store.memoryCoverage(id)
         XCTAssertEqual(stale.status, "stale"); XCTAssertEqual(stale.uncoveredMessages, 1)
-        let model = MemoryModelConfiguration(endpoint: "http://127.0.0.1", model: "mock")
-        try store.watch(id, model: model)
-        XCTAssertEqual(try store.memoryCoverage(id).autoUpdate, "accumulating")
-        XCTAssertEqual(try store.memoryCoverage(id, model: .init(endpoint: model.endpoint, model: "different")).autoUpdate, "model_changed")
-        let revision = try XCTUnwrap(store.watched(model, due: true).first?.1)
-        try store.finishWatch(id, revision: revision, success: false)
-        XCTAssertEqual(try store.memoryCoverage(id).autoUpdate, "retrying")
+        XCTAssertEqual(stale.pendingDialogueMessages, 1)
         try append([message(1, "Changed old source")], store: store, id: id, root: root)
         let invalid = try store.memoryCoverage(id)
         XCTAssertEqual(invalid.status, "unknown"); XCTAssertEqual(invalid.reason, "covered_source_changed")
         XCTAssertEqual(invalid.coveredMessages, 0)
-    }
-
-    func testExtractionRejectsChangesToEarlierCoveredPrefix() throws {
-        let (root, store, id) = try fixture(); defer { try? FileManager.default.removeItem(at: root) }
-        try append((1...41).map { message($0) }, store: store, id: id, root: root)
-        let batch = try store.semanticPage(id, offset: 40, limit: 40)
-        let snapshot = try store.memorySourceSnapshot(id, through: "41")
-        try append([message(1, "Changed while model was running")], store: store, id: id, root: root)
-        XCTAssertThrowsError(try store.saveSemanticMemory(.init(checkpoint: "incorrect", candidates: []), session: id, expected: batch, offset: 40, sourceSnapshot: snapshot))
-        XCTAssertEqual(try store.memoryCoverage(id).status, "missing")
     }
 
     func testLegacySummaryMigrationStaysUnknownAndCatchUpIsBounded() async throws {
@@ -69,12 +121,11 @@ final class MemoryCoverageTests: XCTestCase {
         try append((1...60).map { message($0, $0 == 1 ? String(repeating: "large tool output ", count: 2000) : "NEW_\($0)", role: $0 == 1 ? .tool : .user) }, store: store, id: id, root: root)
         let project = try XCTUnwrap(store.summary(id)?.stableProjectID)
         try sql(root, "INSERT INTO memories(id,stable_project_id,agent,external_id,kind,content,updated_at,status,scope) VALUES('legacy','\(project)','codex','selected','summary','OLD_SUMMARY',1,'checkpoint','session'); DROP TABLE semantic_coverage; PRAGMA user_version=13")
-        let model = MemoryModelConfiguration(model: "legacy")
-        try store.watch(id, model: model)
+        try sql(root, "INSERT INTO semantic_watch(agent,external_id,endpoint,model) VALUES('codex','selected','https://example.invalid','legacy')")
         let service = try service(root)
         let coverage = try await service.memoryCoverage(id)
         XCTAssertEqual(coverage.autoUpdate, "off")
-        XCTAssertEqual(try store.watched(model, due: false).first?.0, id)
+        XCTAssertEqual(try scalar(root, "SELECT COUNT(*) FROM semantic_watch WHERE enabled=1 AND model='legacy'"), 1)
         XCTAssertEqual(coverage.status, "unknown"); XCTAssertEqual(coverage.reason, "legacy_checkpoint_without_boundary")
         let delta = try await service.memoryCatchUp(id, coverage: coverage, limit: 5)
         XCTAssertEqual(delta.offset, 0); XCTAssertEqual(delta.nextOffset, 5)
@@ -90,7 +141,7 @@ final class MemoryCoverageTests: XCTestCase {
     func testReadAgentReturnsDeltaWithProgressAndKeepsExactSession() async throws {
         let (root, store, id) = try fixture(); defer { try? FileManager.default.removeItem(at: root) }
         try append([message(1),message(2, role: .assistant)], store: store, id: id, root: root)
-        try store.saveSemanticMemory(.init(checkpoint: "checkpoint", candidates: []), session: id, expected: store.semanticPage(id, offset: 0, limit: 40))
+        try seedCheckpoint(root, store, id, includesTool: false)
         try append((3...45).map { message($0) }, store: store, id: id, root: root)
         let other = try SessionID(agent: "codex", externalID: "other")
         try append([message(100, "WRONG_CONVERSATION")], store: store, id: other, root: root)
@@ -110,6 +161,7 @@ final class MemoryCoverageTests: XCTestCase {
         let response = try await read()
         let selected = try XCTUnwrap(response["selected"] as? [String: Any])
         XCTAssertEqual(selected["sessionID"] as? String, "selected")
+        XCTAssertEqual((selected["memory"] as? [[String: String]])?.first?["content"], "Saved summary")
         XCTAssertEqual(selected["offset"] as? Int, 2)
         XCTAssertEqual((selected["coverage"] as? [String: Any])?["status"] as? String, "stale")
         let delta = try XCTUnwrap(selected["catchUp"] as? [String: Any])
