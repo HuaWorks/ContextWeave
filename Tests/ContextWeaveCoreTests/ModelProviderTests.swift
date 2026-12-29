@@ -147,4 +147,20 @@ final class ModelProviderTests: XCTestCase {
         XCTAssertEqual(chatGateway?["wireProtocol"] as? String, "openai")
         XCTAssertNil(chatGateway?["customHeaders"])
     }
+
+    func testModelListEndpointAndParsing() throws {
+        XCTAssertEqual(ModelProviderModelList.endpoint(baseURL: "https://api.example.com/v1", format: .openAIChat)?.absoluteString, "https://api.example.com/v1/models")
+        XCTAssertEqual(ModelProviderModelList.endpoint(baseURL: "https://api.example.com/", format: .openAIChat)?.absoluteString, "https://api.example.com/v1/models")
+        XCTAssertEqual(ModelProviderModelList.endpoint(baseURL: "https://api.anthropic.com", format: .anthropic)?.absoluteString, "https://api.anthropic.com/v1/models")
+        XCTAssertEqual(ModelProviderModelList.endpoint(baseURL: "https://generativelanguage.googleapis.com", format: .geminiNative)?.absoluteString, "https://generativelanguage.googleapis.com/v1beta/models")
+        XCTAssertEqual(ModelProviderModelList.endpoint(baseURL: "https://generativelanguage.googleapis.com/v1beta", format: .geminiNative)?.absoluteString, "https://generativelanguage.googleapis.com/v1beta/models")
+        XCTAssertNil(ModelProviderModelList.endpoint(baseURL: "  ", format: .anthropic))
+
+        let openai = Data(#"{"object":"list","data":[{"id":"deepseek-chat"},{"id":"deepseek-reasoner"},{"id":"deepseek-chat"}]}"#.utf8)
+        XCTAssertEqual(ModelProviderModelList.models(from: openai), ["deepseek-chat", "deepseek-reasoner"])
+        let gemini = Data(#"{"models":[{"name":"models/gemini-2.5-pro"},{"name":"models/gemini-2.5-flash"}]}"#.utf8)
+        XCTAssertEqual(ModelProviderModelList.models(from: gemini), ["gemini-2.5-pro", "gemini-2.5-flash"])
+        XCTAssertEqual(ModelProviderModelList.models(from: Data("not json".utf8)), [])
+        XCTAssertEqual(ModelProvider(modelMappings: [ModelMapping(from: "", to: "deepseek-chat")]).defaultModel, "deepseek-chat")
+    }
 }

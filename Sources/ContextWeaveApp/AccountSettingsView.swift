@@ -3,6 +3,7 @@ import ContextWeaveCore
 
 struct AgentQuotaBlock: View {
     let agent: String
+    var showsUsage = true
     @EnvironmentObject private var model: HandoffModel
     @State private var account: LocalAccountSummary?
     @State private var results: [String: QuotaPresentation] = [:]
@@ -23,7 +24,7 @@ struct AgentQuotaBlock: View {
                 }
                 QuotaReadout(presentation: results[account.id])
             }
-            if let record = usage.first(where: { $0.agent == agent }) {
+            if showsUsage, let record = usage.first(where: { $0.agent == agent }) {
                 Text(Self.usageLine(record))
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -31,7 +32,7 @@ struct AgentQuotaBlock: View {
         }
         .task {
             reloadLocal()
-            usage = await model.capturedUsage()
+            if showsUsage { usage = await model.capturedUsage() }
         }
     }
 
@@ -393,7 +394,7 @@ enum AgentLiveConfigFile {
     }
 }
 
-private enum AccountQuotaCopy {
+enum AccountQuotaCopy {
     static func message(_ error: Error) -> String {
         guard let error = error as? AccountQuotaError else { return error.localizedDescription }
         switch error {

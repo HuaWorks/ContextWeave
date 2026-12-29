@@ -180,7 +180,7 @@
 "settings.models.keySaved" = "已保存，留空则保持不变";
 "settings.models.keyMissing" = "填写 API Key";
 "settings.models.mappings" = "模型映射";
-"settings.models.mappings.hint" = "把工具的默认模型名映射到供应商模型名；第一行会作为默认模型写入配置。";
+"settings.models.mappings.hint" = "把工具的默认模型名映射到供应商模型名；默认模型名可留空。第一行会作为默认模型写入配置。";
 "settings.models.mappings.from" = "默认模型名";
 "settings.models.mappings.to" = "供应商模型";
 "settings.models.mappings.add" = "添加映射";
@@ -193,7 +193,16 @@
 "settings.models.inUse" = "已用于 %@";
 "settings.models.nameRequired" = "请填写供应商名称";
 "settings.models.urlInvalid" = "API 地址需要是 http(s) 链接，且不带账号、查询参数或片段";
-"settings.models.mappingIncomplete" = "模型映射需要同时填写两边";
+"settings.models.mappingIncomplete" = "模型映射需要填写供应商模型（默认模型名可留空）";
+"settings.models.availableModels" = "可用模型";
+"settings.models.fetch" = "拉取可用模型";
+"settings.models.fetching" = "正在拉取…";
+"settings.models.fetched" = "已拉取 %ld 个模型，点击加入映射";
+"settings.models.fetchFailed" = "拉取失败：%@";
+"settings.models.fetchNeedsURL" = "请先填写 API 地址和 API Key";
+"settings.models.refreshBalances" = "刷新余额";
+"settings.models.officialQuota" = "官方账户额度";
+"settings.models.officialQuota.hint" = "各 Agent 官方登录账户的订阅额度与用量，来自本机登录凭据。";
 "settings.provider.formatAnthropicRequired" = "Claude Code 需要使用 Anthropic 格式的端点，请选择 Anthropic 格式的供应商档案。";
 "settings.provider.formatOpenAIRequired" = "Codex 需要使用 OpenAI 格式（OpenAI Chat 或 OpenAI Responses）的端点。";
 "settings.provider.formatGeminiRequired" = "Gemini CLI 需要使用 Gemini Native 格式的端点。";
@@ -227,9 +236,6 @@
 "skills.configured" = "已配置";
 "skills.notConfigured" = "未配置";
 "skills.configuredCount" = "已配置 %ld/%ld";
-"usage.window.fiveHour.short" = "5h";
-"usage.window.weekly.short" = "周";
-"usage.quota.compact" = "剩余 %@";
 "usage.trend.title" = "用量趋势";
 "usage.trend.day" = "日";
 "usage.trend.month" = "月";

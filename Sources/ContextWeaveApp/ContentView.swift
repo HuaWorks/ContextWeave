@@ -1017,7 +1017,6 @@ private struct ProjectAgentRail: View {
     @AppStorage("contextweave.agentRailShowsNames") private var showsNames = true
     @State private var isHoveringRefresh = false
     @State private var isHoveringCollapse = false
-    @State private var quotas: [String: String] = [:]
 
     private var visibleAgents: [String] {
         let installed = AgentAppCatalog.installedIDs()
@@ -1054,47 +1053,17 @@ private struct ProjectAgentRail: View {
         .frame(width: showsNames ? 176 : 48)
         .frame(maxHeight: .infinity)
         .overlay(alignment: .trailing) { Rectangle().fill(Weave.line).frame(width: 1) }
-        .task { await loadQuotas() }
     }
 
     private func agentButton(_ agent: String, _ name: String, _ tint: Color) -> some View {
         AgentRailButton(
             agent: agent,
             name: name,
-            quota: showsNames ? quotas[agent] : nil,
             compact: !showsNames,
             tint: tint,
             selected: agentFilter == agent,
-            help: quotas[agent].map { "\(name) · \($0)" } ?? name
+            help: name
         ) { agentFilter = agent }
-    }
-
-    private func loadQuotas() async {
-        let installed = AgentAppCatalog.installedIDs()
-        if installed.contains("claude"), settings.settings.agentShown("claude"), claudeLoginCanQuery() {
-            await loadQuota("claude") { try await AccountQuotaService.claude() }
-        }
-        if installed.contains("codex"), settings.settings.agentShown("codex") {
-            await loadQuota("codex") { try await AccountQuotaService.codex(home: AppPaths.codexHome) }
-        }
-        if installed.contains("antigravity"), settings.settings.agentShown("antigravity"),
-           let path = AgentAppCatalog.snapshot().first(where: { $0.agent == "antigravity" })?.path,
-           !path.hasSuffix(".app") {
-            let config = try? Data(contentsOf: AppPaths.antigravityConfigHome.appendingPathComponent("config.json"))
-            await loadQuota("antigravity") { try await OfficialQuota.antigravity(executable: path, config: config) }
-        }
-    }
-
-    private func claudeLoginCanQuery() -> Bool {
-        let paths = ClaudePaths()
-        let config = try? Data(contentsOf: paths.configuration)
-        let settings = try? Data(contentsOf: paths.directory.appendingPathComponent("settings.json"))
-        return LocalAccountCatalog.claude(config: config, settings: settings, environment: ProcessInfo.processInfo.environment).canQuery
-    }
-
-    private func loadQuota(_ agent: String, _ query: () async throws -> AccountQuota) async {
-        guard let quota = try? await query() else { return }
-        quotas[agent] = QuotaCaption.text(quota)
     }
 
     private var refreshAction: some View {
@@ -1171,7 +1140,6 @@ private struct AgentRailButton: View {
     var symbol: String? = nil
     var agent: String? = nil
     let name: String
-    var quota: String? = nil
     var compact = false
     let tint: Color
     let selected: Bool
@@ -1184,17 +1152,9 @@ private struct AgentRailButton: View {
             HStack(spacing: 6) {
                 mark
                 if !compact {
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(name)
-                            .font(.caption.weight(.medium))
-                            .lineLimit(1)
-                        if let quota {
-                            Text(quota)
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
-                    }
+                    Text(name)
+                        .font(.caption.weight(.medium))
+                        .lineLimit(1)
                     Spacer(minLength: 0)
                 }
             }

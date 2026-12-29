@@ -11,6 +11,11 @@ struct ModelConfigurationPage: View {
     @State private var mappings: [ModelMapping] = []
     @State private var existingKey = false
     @State private var feedback: ModelConfigurationFeedback?
+    @State private var fetchedModels: [String] = []
+    @State private var fetching = false
+    @State private var fetchNote: String?
+    @State private var fetchFailed = false
+    @State private var balances: [String: ProviderBalance] = [:]
 
     private var providers: [ModelProvider] { store.settings.modelProviders }
 
@@ -22,10 +27,17 @@ struct ModelConfigurationPage: View {
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-                Button {
-                    startNew()
-                } label: {
-                    Label(AppLanguage.text("settings.models.add"), systemImage: "plus")
+                HStack(spacing: 8) {
+                    Button {
+                        startNew()
+                    } label: {
+                        Label(AppLanguage.text("settings.models.add"), systemImage: "plus")
+                    }
+                    Button {
+                        refreshBalances()
+                    } label: {
+                        Label(AppLanguage.text("settings.models.refreshBalances"), systemImage: "arrow.clockwise")
+                    }
                 }
                 if editingID != nil {
                     editor
@@ -36,6 +48,7 @@ struct ModelConfigurationPage: View {
                 ForEach(providers) { provider in
                     providerCard(provider)
                 }
+                officialQuotaSection
                 if let feedback {
                     Text(feedback.text)
                         .font(.system(.caption, design: .monospaced))
@@ -47,6 +60,7 @@ struct ModelConfigurationPage: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .background(Weave.canvas)
+        .task { refreshBalances() }
     }
 
     private var editor: some View {
@@ -108,6 +122,32 @@ struct ModelConfigurationPage: View {
                     .controlSize(.small)
                 }
             }
+            field(AppLanguage.text("settings.models.availableModels")) {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 8) {
+                        Button {
+                            fetchModels()
+                        } label: {
+                            Label(AppLanguage.text(fetching ? "settings.models.fetching" : "settings.models.fetch"), systemImage: "arrow.down.circle")
+                        }
+                        .controlSize(.small)
+                        .disabled(fetching)
+                        if let fetchNote {
+                            Text(fetchNote)
+                                .font(.caption2)
+                                .foregroundStyle(fetchFailed ? Color.red : Weave.muted)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    if !fetchedModels.isEmpty {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 110), spacing: 6)], alignment: .leading, spacing: 6) {
+                            ForEach(fetchedModels, id: \.self) { model in
+                                modelChip(model)
+                            }
+                        }
+                    }
+                }
+            }
             HStack(spacing: 8) {
                 Button(AppLanguage.text("settings.models.save")) { save() }
                     .buttonStyle(.borderedProminent)
@@ -153,6 +193,20 @@ struct ModelConfigurationPage: View {
                             .foregroundStyle(Weave.muted)
                             .lineLimit(2)
                     }
+                    if let balance = balances[provider.id] {
+                        if balance.loading {
+                            ProgressView().controlSize(.small)
+                        } else if let text = balance.text {
+                            Text(String(format: AppLanguage.text("settings.provider.balance"), text))
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(Color.green)
+                        } else if let error = balance.error {
+                            Text(error)
+                                .font(.caption2)
+                                .foregroundStyle(Weave.muted)
+                                .lineLimit(1)
+                        }
+                    }
                 }
                 Spacer(minLength: 8)
                 if !usedBy.isEmpty {
@@ -180,6 +234,72 @@ struct ModelConfigurationPage: View {
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(Weave.muted)
             content()
+        }
+    }
+
+    private var officialAgents: [String] {
+        ["claude", "codex", "gemini", "grokbuild", "antigravity"]
+    }
+
+    /// Official-login quota belongs to the model provider, so it lives on this
+    /// page rather than on each agent.
+    private var officialQuotaSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(AppLanguage.text("settings.models.officialQuota"))
+                .font(.headline)
+            Text(AppLanguage.text("settings.models.officialQuota.hint"))
+                .font(.caption)
+                .foregroundStyle(Weave.muted)
+                .fixedSize(horizontal: false, vertical: true)
+            ForEach(officialAgents, id: \.self) { agent in
+                officialQuotaCard(agent)
+            }
+        }
+        .padding(.top, 8)
+    }
+
+    private func officialQuotaCard(_ agent: String) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                AgentMark(agent: agent, size: 22)
+                Text(HandoffModel.agentName(agent))
+                    .font(.body.weight(.semibold))
+                Text(AppLanguage.text("settings.provider.officialBadge"))
+                    .font(.caption2)
+                    .foregroundStyle(Weave.muted)
+            }
+            AgentQuotaBlock(agent: agent, showsUsage: false).id(agent)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Weave.card)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Weave.line))
+    }
+
+    private func refreshBalances() {
+        for provider in providers {
+            guard BalanceService.detect(baseURL: provider.baseURL) != nil,
+                  let key = try? ModelProviderKeychain.load(id: provider.id), !key.isEmpty else {
+                balances.removeValue(forKey: provider.id)
+                continue
+            }
+            let id = provider.id
+            let url = provider.baseURL
+            balances[id] = ProviderBalance(loading: true, text: nil, error: nil)
+            Task {
+                do {
+                    let quota = try await OfficialQuota.balance(baseURL: url, apiKey: key)
+                    if let line = quota.lines.first(where: { $0.amount != nil }) {
+                        let text = [line.amount, line.unit].compactMap { $0 }.joined(separator: " ")
+                        balances[id] = ProviderBalance(loading: false, text: text, error: nil)
+                    } else {
+                        balances[id] = ProviderBalance(loading: false, text: nil, error: nil)
+                    }
+                } catch {
+                    balances[id] = ProviderBalance(loading: false, text: nil, error: AccountQuotaCopy.message(error))
+                }
+            }
         }
     }
 
@@ -213,6 +333,60 @@ struct ModelConfigurationPage: View {
         )
     }
 
+    private func modelChip(_ model: String) -> some View {
+        let selected = mappings.contains { $0.trimmedTo == model }
+        return Button {
+            toggleModel(model)
+        } label: {
+            Text(model)
+                .font(.caption)
+                .lineLimit(1)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(selected ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.05))
+                .clipShape(Capsule())
+                .overlay(Capsule().strokeBorder(selected ? Color.accentColor.opacity(0.5) : Weave.line))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func toggleModel(_ model: String) {
+        if let index = mappings.firstIndex(where: { $0.trimmedTo == model }) {
+            mappings.remove(at: index)
+        } else {
+            mappings.append(ModelMapping(from: "", to: model))
+        }
+    }
+
+    private func fetchModels() {
+        let url = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let typedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let savedKey = editingID.flatMap { try? ModelProviderKeychain.load(id: $0) } ?? ""
+        let key = typedKey.isEmpty ? savedKey : typedKey
+        guard !url.isEmpty, !key.isEmpty else {
+            fetchNote = AppLanguage.text("settings.models.fetchNeedsURL")
+            fetchFailed = true
+            return
+        }
+        fetching = true
+        fetchNote = nil
+        fetchFailed = false
+        let format = self.format
+        Task {
+            do {
+                let list = try await ModelProviderModelList.fetch(baseURL: url, apiKey: key, format: format)
+                fetchedModels = list
+                fetching = false
+                fetchFailed = false
+                fetchNote = String(format: AppLanguage.text("settings.models.fetched"), list.count)
+            } catch {
+                fetching = false
+                fetchFailed = true
+                fetchNote = String(format: AppLanguage.text("settings.models.fetchFailed"), error.localizedDescription)
+            }
+        }
+    }
+
     private func startNew() {
         editingID = UUID().uuidString
         name = ""
@@ -222,6 +396,9 @@ struct ModelConfigurationPage: View {
         mappings = []
         existingKey = false
         feedback = nil
+        fetchedModels = []
+        fetchNote = nil
+        fetchFailed = false
     }
 
     private func startEdit(_ provider: ModelProvider) {
@@ -233,12 +410,18 @@ struct ModelConfigurationPage: View {
         mappings = provider.modelMappings
         existingKey = (try? ModelProviderKeychain.load(id: provider.id)).flatMap { $0.isEmpty ? nil : $0 } != nil
         feedback = nil
+        fetchedModels = []
+        fetchNote = nil
+        fetchFailed = false
     }
 
     private func closeEditor() {
         editingID = nil
         apiKey = ""
         existingKey = false
+        fetchedModels = []
+        fetchNote = nil
+        fetchFailed = false
     }
 
     private func save() {
@@ -262,7 +445,7 @@ struct ModelConfigurationPage: View {
                 let from = row.trimmedFrom
                 let to = row.trimmedTo
                 if from.isEmpty && to.isEmpty { continue }
-                guard !from.isEmpty, !to.isEmpty else {
+                guard !to.isEmpty else {
                     throw CaptureError.invalid(AppLanguage.text("settings.models.mappingIncomplete"))
                 }
                 normalized.append(ModelMapping(from: from, to: to))
@@ -289,6 +472,7 @@ struct ModelConfigurationPage: View {
                 isError: false
             )
             closeEditor()
+            refreshBalances()
         } catch {
             feedback = ModelConfigurationFeedback(text: error.localizedDescription, isError: true)
         }
@@ -331,6 +515,7 @@ struct ModelConfigurationPage: View {
         }
         store.update { $0.modelProviders.removeAll { $0.id == provider.id } }
         try? ModelProviderKeychain.remove(id: provider.id)
+        balances.removeValue(forKey: provider.id)
         if editingID == provider.id { closeEditor() }
         feedback = ModelConfigurationFeedback(
             text: String(format: AppLanguage.text("settings.models.deleted"), provider.name),
@@ -342,4 +527,10 @@ struct ModelConfigurationPage: View {
 private struct ModelConfigurationFeedback {
     let text: String
     let isError: Bool
+}
+
+private struct ProviderBalance {
+    var loading = true
+    var text: String?
+    var error: String?
 }

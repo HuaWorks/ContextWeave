@@ -110,9 +110,6 @@ struct AgentConfigurationPage: View {
                 }
                 configCard(AppLanguage.text("agents.page.provider")) {
                     AgentProviderEditor(agent: item.agent).id(item.agent)
-                    if ["claude", "codex", "gemini", "grokbuild", "antigravity"].contains(item.agent) {
-                        AgentQuotaBlock(agent: item.agent).id(item.agent)
-                    }
                 }
             }
             .padding(24)

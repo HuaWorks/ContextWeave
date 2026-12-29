@@ -180,7 +180,7 @@
 "settings.models.keySaved" = "Saved — leave empty to keep it";
 "settings.models.keyMissing" = "Enter an API key";
 "settings.models.mappings" = "Model mapping";
-"settings.models.mappings.hint" = "Map a tool's default model name to the provider's model name; the first row becomes the default model written to configs.";
+"settings.models.mappings.hint" = "Map a tool's default model name to the provider's model name; the default name may be empty. The first row becomes the default model written to configs.";
 "settings.models.mappings.from" = "Default model";
 "settings.models.mappings.to" = "Provider model";
 "settings.models.mappings.add" = "Add mapping";
@@ -193,7 +193,16 @@
 "settings.models.inUse" = "Used by %@";
 "settings.models.nameRequired" = "Enter a provider name";
 "settings.models.urlInvalid" = "The API endpoint must be an http(s) URL without credentials, query, or fragment";
-"settings.models.mappingIncomplete" = "Complete both sides of every model mapping";
+"settings.models.mappingIncomplete" = "Each mapping needs a provider model (the default model name may be empty)";
+"settings.models.availableModels" = "Available models";
+"settings.models.fetch" = "Fetch models";
+"settings.models.fetching" = "Fetching…";
+"settings.models.fetched" = "Fetched %ld models — click to add to mappings";
+"settings.models.fetchFailed" = "Fetch failed: %@";
+"settings.models.fetchNeedsURL" = "Fill in the API endpoint and API key first";
+"settings.models.refreshBalances" = "Refresh balances";
+"settings.models.officialQuota" = "Official account quota";
+"settings.models.officialQuota.hint" = "Subscription quota for each agent's official login account, read from local credentials.";
 "settings.provider.formatAnthropicRequired" = "Claude Code needs an Anthropic-format endpoint. Pick a provider profile with the Anthropic format.";
 "settings.provider.formatOpenAIRequired" = "Codex needs an OpenAI-format endpoint (OpenAI Chat or OpenAI Responses).";
 "settings.provider.formatGeminiRequired" = "Gemini CLI needs a Gemini Native-format endpoint.";
@@ -227,9 +236,6 @@
 "skills.configured" = "Configured";
 "skills.notConfigured" = "Not configured";
 "skills.configuredCount" = "Configured %ld/%ld";
-"usage.window.fiveHour.short" = "5h";
-"usage.window.weekly.short" = "Week";
-"usage.quota.compact" = "%@ left";
 "usage.trend.title" = "Usage trend";
 "usage.trend.day" = "Day";
 "usage.trend.month" = "Month";
