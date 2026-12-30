@@ -14,9 +14,8 @@ struct UsagePage: View {
     @State private var trendRefreshTask: Task<Void, Never>?
 
     private var visibleRecords: [AgentUsageRecord] {
-        let installed = AgentAppCatalog.installedIDs()
         let allowed = Set(HandoffService.supportedAgents.filter {
-            installed.contains($0) && settings.settings.agentShown($0)
+            settings.settings.agentShown($0)
         })
         let byAgent = Dictionary(uniqueKeysWithValues: records.map { ($0.agent, $0) })
         return HandoffService.supportedAgents.compactMap { agent in
@@ -41,7 +40,20 @@ struct UsagePage: View {
         trend.contains { $0.value(for: metric) > 0 }
     }
 
+    @State private var showTokens = true
+
     var body: some View {
+        VStack(spacing: 0) {
+            Picker("", selection: $showTokens) {
+                Text(AppLanguage.text("tokens.title")).tag(true)
+                Text(AppLanguage.text("tokens.activity")).tag(false)
+            }.pickerStyle(.segmented).labelsHidden().frame(width: 300).padding(12)
+            Divider()
+            if showTokens { TokenDashboard() } else { activity }
+        }
+    }
+
+    private var activity: some View {
         HStack(spacing: 0) {
             agentList
             Divider()

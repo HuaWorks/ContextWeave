@@ -17,8 +17,13 @@ public enum ModelProviderModelList {
     public static func endpoint(baseURL: String, format: ModelProviderFormat) -> URL? {
         var base = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         while base.hasSuffix("/") { base.removeLast() }
-        guard !base.isEmpty else { return nil }
-        let hasVersion = base.hasSuffix("/v1") || base.hasSuffix("/v1beta")
+        guard ModelProviderEndpoint.isSafe(base) else { return nil }
+        // OpenAI-compatible gateways often carry their own version/path
+        // (v1, v4, v1beta/openai, /coding/v1); append only /models there.
+        let hasVersion = base.range(
+            of: #"/v\d+(?:beta)?(?:/|$)"#,
+            options: [.regularExpression, .caseInsensitive]
+        ) != nil
         switch format {
         case .geminiNative:
             return URL(string: base + (hasVersion ? "/models" : "/v1beta/models"))
@@ -71,7 +76,9 @@ public enum ModelProviderModelList {
         case .openAIChat, .openAIResponses:
             request.addValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
         }
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let session = URLSession(configuration: .ephemeral, delegate: QuotaNoRedirects(), delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
+        let (data, response) = try await session.data(for: request)
         if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
             throw FetchError("HTTP \(http.statusCode)")
         }

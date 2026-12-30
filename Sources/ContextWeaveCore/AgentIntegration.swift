@@ -372,24 +372,71 @@ extension AgentIntegration {
     }
 
     /// Configures one agent without reading or modifying any other agent's files.
+    /// MiMo and OpenCode v1 store entries under mcp, OpenCode v2 and ZCode under mcp.servers.
+    static func agentServers(_ root: [String: Any], agent: String) throws -> (nested: Bool, entries: [String:Any]) {
+        guard root["mcp"] == nil || root["mcp"] is [String:Any] else { throw CaptureError.invalid("Invalid MCP configuration") }
+        let mcp = root["mcp"] as? [String:Any] ?? [:]
+        let nested = agent == "zcode" || (agent == "opencode" && (mcp.isEmpty || mcp["servers"] != nil))
+        guard !nested || mcp["servers"] == nil || mcp["servers"] is [String:Any] else { throw CaptureError.invalid("Invalid MCP server list") }
+        return (nested, nested ? (mcp["servers"] as? [String:Any] ?? [:]) : mcp)
+    }
+
+    static func updatedAgentJSON(_ old: String, agent: String, executable: String?) throws -> String {
+        guard var root = try JSONSerialization.jsonObject(with: Data((old.isEmpty ? "{}" : old).utf8)) as? [String:Any] else {
+            throw CaptureError.invalid("Invalid agent configuration")
+        }
+        let (nested, previous) = try agentServers(root, agent: agent)
+        var entries = previous
+        let env = agent == "zcode" ? "env" : "environment"
+        if let existing = entries["contextweave"] {
+            guard let entry = existing as? [String:Any], (entry[env] as? [String:Any])?["CONTEXTWEAVE_MANAGED"] as? String == "1" else {
+                throw CaptureError.invalid("An unmanaged ContextWeave registration already exists")
+            }
+        } else if executable == nil { return old }
+        if let executable {
+            var entry: [String:Any] = [env: ["CONTEXTWEAVE_MANAGED":"1"]]
+            if agent == "zcode" {
+                entry["command"] = executable
+                entry["args"] = [String]()
+            } else {
+                entry["type"] = "local"
+                entry["command"] = [executable]
+                entry["enabled"] = true
+            }
+            entries["contextweave"] = entry
+        } else { entries.removeValue(forKey: "contextweave") }
+        if nested {
+            var mcp = root["mcp"] as? [String:Any] ?? [:]
+            mcp["servers"] = entries
+            root["mcp"] = mcp
+        } else { root["mcp"] = entries }
+        return String(decoding: try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted,.sortedKeys,.withoutEscapingSlashes]), as: UTF8.self) + "\n"
+    }
+
     public static func configure(agent: String, executable: String?, home: URL) throws -> [String] {
         switch agent {
         case "claude": return try configureClaude(executable: executable, home: home)
         case "cursor": return try configureCursor(executable: executable, home: home)
         case "antigravity": return try configureAntigravity(executable: executable, home: home)
-        case "codex", "dsh": break
+        case "codex", "dsh", "grokbuild", "opencode", "mimo", "zcode": break
         default: throw CaptureError.invalid("Unsupported agent: \(agent)")
         }
         if let executable, (!executable.hasPrefix("/") || !FileManager.default.isExecutableFile(atPath: executable)) {
             throw CaptureError.invalid("MCP helper must be an existing absolute executable path")
         }
-        let url = home.appendingPathComponent(agent == "codex" ? "config.toml" : "cordis.patch.yml")
+        let name = ["dsh":"cordis.patch.yml", "mimo":"mimocode.json", "opencode":"opencode.json", "zcode":"config.json"][agent] ?? "config.toml"
+        let url = home.appendingPathComponent(name)
+        if ["mimo","opencode"].contains(agent), FileManager.default.fileExists(atPath: url.path + "c") {
+            throw CaptureError.invalid("Existing JSONC configuration requires manual MCP setup")
+        }
         let old = FileManager.default.fileExists(atPath: url.path) ? try String(contentsOf: url, encoding: .utf8) : ""
         let new: String
-        if let executable {
-            new = try merging(old, snippet: agent == "codex" ? codexSnippet(executable: executable) : dshSnippet(executable: executable))
+        if ["opencode","mimo","zcode"].contains(agent) {
+            new = try updatedAgentJSON(old, agent: agent, executable: executable)
+        } else if let executable {
+            new = try merging(old, snippet: agent != "dsh" ? codexSnippet(executable: executable) : dshSnippet(executable: executable))
         } else {
-            new = try removing(old, codex: agent == "codex")
+            new = try removing(old, codex: agent != "dsh")
         }
         guard old != new else { return ["Unchanged: \(url.path)"] }
         var messages: [String] = []

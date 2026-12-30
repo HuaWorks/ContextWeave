@@ -7,6 +7,7 @@ public enum BalanceService: Equatable, Sendable {
     case siliconFlow(china: Bool)
     case novita
     case mimo
+    case mimoTokenPlan(host: String)
 
     /// Matches the official balance host, not a lookalike buried in the path.
     public static func detect(baseURL: String) -> BalanceService? {
@@ -19,6 +20,10 @@ public enum BalanceService: Equatable, Sendable {
         case "api.siliconflow.com": return .siliconFlow(china: false)
         case "api.novita.ai": return .novita
         case "api.xiaomimimo.com": return .mimo
+        case "token-plan-cn.xiaomimimo.com",
+             "token-plan-sgp.xiaomimimo.com",
+             "token-plan-ams.xiaomimimo.com":
+            return .mimoTokenPlan(host: host)
         default: return nil
         }
     }
@@ -147,6 +152,8 @@ public enum OfficialQuota {
             return try AccountQuotaParser.novitaBalance(try await AccountQuotaClient.get(URL(string: "https://api.novita.ai/v3/user/balance")!, headers: headers))
         case .mimo:
             return try AccountQuotaParser.mimoBalance(try await AccountQuotaClient.get(URL(string: "https://api.xiaomimimo.com/v1/platform/balance")!, headers: headers))
+        case .mimoTokenPlan(let host):
+            return try AccountQuotaParser.mimoTokenPlan(try await AccountQuotaClient.get(URL(string: "https://\(host)/v1/platform/token_plan")!, headers: headers))
         }
     }
 }

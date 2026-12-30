@@ -26,6 +26,19 @@ final class SettingsStore: ObservableObject {
         }
     }
 
+    /// Serialize with already queued settings writes. Publish only after the file is committed.
+    func commitProvider(_ change: (inout AppSettings) -> Void) throws {
+        var copy = settings
+        change(&copy)
+        guard copy != settings else { return }
+        let url = fileURL
+        let snapshot = copy
+        try writer.sync { try SettingsFile.write(snapshot, to: url) }
+        writeRevision += 1
+        error = nil
+        settings = copy
+    }
+
     func update(_ change: (inout AppSettings) -> Void) {
         var copy = settings
         change(&copy)
@@ -87,6 +100,40 @@ enum AppPaths {
 
     static var antigravityConfigHome: URL {
         environmentHome("ANTIGRAVITY_CONFIG_HOME", fallback: ".gemini/config")
+    }
+
+    static var openClawConfigURL: URL {
+        if let value = ProcessInfo.processInfo.environment["OPENCLAW_CONFIG_PATH"],
+           let path = AppSettings.standardizedPath(value) {
+            return URL(fileURLWithPath: path)
+        }
+        let directory = ProcessInfo.processInfo.environment["OPENCLAW_STATE_DIR"]
+            .flatMap { AppSettings.standardizedPath($0) }
+            .map { URL(fileURLWithPath: $0, isDirectory: true) }
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".openclaw", isDirectory: true)
+        return directory.appendingPathComponent("openclaw.json")
+    }
+
+    static var openCodeConfigURL: URL {
+        let environment = ProcessInfo.processInfo.environment
+        if let value = environment["OPENCODE_CONFIG"],
+           let path = AppSettings.standardizedPath(value) {
+            return URL(fileURLWithPath: path)
+        }
+        let directory: URL
+        if let value = environment["OPENCODE_CONFIG_DIR"],
+           let path = AppSettings.standardizedPath(value) {
+            directory = URL(fileURLWithPath: path, isDirectory: true)
+        } else {
+            let configHome = environment["XDG_CONFIG_HOME"]
+                .flatMap { AppSettings.standardizedPath($0) }
+                .map { URL(fileURLWithPath: $0, isDirectory: true) }
+                ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config", isDirectory: true)
+            directory = configHome.appendingPathComponent("opencode", isDirectory: true)
+        }
+        let jsonc = directory.appendingPathComponent("opencode.jsonc")
+        if FileManager.default.fileExists(atPath: jsonc.path) { return jsonc }
+        return directory.appendingPathComponent("opencode.json")
     }
 
     static var claudeSkills: URL { ClaudePaths().directory.appendingPathComponent("skills", isDirectory: true) }

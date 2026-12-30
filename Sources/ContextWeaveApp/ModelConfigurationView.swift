@@ -5,19 +5,20 @@ struct ModelConfigurationPage: View {
     @EnvironmentObject private var store: SettingsStore
     @State private var editingID: String?
     @State private var name = ""
-    @State private var format: ModelProviderFormat = .anthropic
-    @State private var baseURL = ""
-    @State private var apiKey = ""
+    @State private var endpoints: [EndpointDraft] = [EndpointDraft(format: .anthropic, baseURL: "")]
+    @State private var fetchGeneration = UUID()
     @State private var mappings: [ModelMapping] = []
-    @State private var existingKey = false
     @State private var feedback: ModelConfigurationFeedback?
     @State private var fetchedModels: [String] = []
     @State private var fetching = false
     @State private var fetchNote: String?
     @State private var fetchFailed = false
-    @State private var balances: [String: ProviderBalance] = [:]
+    @State private var quotas: [String: ProviderQuotaState] = [:]
+    @State private var quotaRequestGeneration: [String: Int] = [:]
     @State private var draftKind: ModelProviderKind = .custom
     @State private var draftOfficialAgent = "claude"
+    @State private var pendingDeletion: ModelProvider?
+    @State private var selectedPresetID = ""
 
     private var providers: [ModelProvider] { store.settings.modelProviders }
     private var editingIsNew: Bool {
@@ -29,10 +30,6 @@ struct ModelConfigurationPage: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 Text(AppLanguage.text("settings.models.title")).font(.title2.bold())
-                Text(AppLanguage.text("settings.models.hint"))
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 8) {
                     Button {
                         startNew()
@@ -40,7 +37,7 @@ struct ModelConfigurationPage: View {
                         Label(AppLanguage.text("settings.models.add"), systemImage: "plus")
                     }
                     Button {
-                        refreshBalances()
+                        refreshQuotas(force: true)
                     } label: {
                         Label(AppLanguage.text("settings.models.refreshBalances"), systemImage: "arrow.clockwise")
                     }
@@ -51,9 +48,12 @@ struct ModelConfigurationPage: View {
                 if providers.isEmpty && editingID == nil {
                     notice(AppLanguage.text("settings.models.empty"))
                 }
-                ForEach(providers) { provider in
-                    providerCard(provider)
+                LazyVGrid(columns: cardColumns, alignment: .leading, spacing: 14) {
+                    ForEach(providers) { provider in
+                        providerCard(provider)
+                    }
                 }
+                .animation(.easeInOut(duration: 0.18), value: cardHeight)
                 if let feedback {
                     Text(feedback.text)
                         .font(.system(.caption, design: .monospaced))
@@ -65,7 +65,36 @@ struct ModelConfigurationPage: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .background(Weave.canvas)
-        .task { refreshBalances() }
+        .task { refreshQuotas() }
+        .alert(
+            pendingDeletion?.kind == .official
+                ? AppLanguage.text("settings.models.removeOfficialTitle")
+                : AppLanguage.text("settings.models.deleteConfirmTitle"),
+            isPresented: Binding(
+                get: { pendingDeletion != nil },
+                set: { presented in if !presented { pendingDeletion = nil } }
+            ),
+            presenting: pendingDeletion
+        ) { provider in
+            Button(role: .destructive) {
+                delete(provider)
+                pendingDeletion = nil
+            } label: {
+                Text(AppLanguage.text(provider.kind == .official ? "settings.models.remove" : "settings.models.delete"))
+            }
+            Button(role: .cancel) {
+                pendingDeletion = nil
+            } label: {
+                Text(AppLanguage.text("settings.models.cancel"))
+            }
+        } message: { provider in
+            Text(String(
+                format: AppLanguage.text(provider.kind == .official
+                    ? "settings.models.removeOfficialConfirmMessage"
+                    : "settings.models.deleteConfirmMessage"),
+                provider.name
+            ))
+        }
     }
 
     private var editor: some View {
@@ -120,27 +149,71 @@ struct ModelConfigurationPage: View {
     @ViewBuilder
     private var customFields: some View {
         Group {
+            if editingIsNew {
+                field(AppLanguage.text("settings.models.preset")) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Picker("", selection: $selectedPresetID) {
+                            Text(AppLanguage.text("settings.models.preset.custom")).tag("")
+                            ForEach(ModelProviderPresets.all) { preset in
+                                Text(preset.name).tag(preset.id)
+                            }
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.menu)
+                        .onChange(of: selectedPresetID) { id in
+                            applyPreset(id)
+                        }
+                        Text(AppLanguage.text("settings.models.preset.hint"))
+                            .font(.caption2)
+                            .foregroundStyle(Weave.muted)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
             field(AppLanguage.text("settings.models.name")) {
                 TextField(AppLanguage.text("settings.models.namePlaceholder"), text: $name)
                     .textFieldStyle(.roundedBorder)
             }
-            field(AppLanguage.text("settings.models.format")) {
-                Picker("", selection: $format) {
-                    Text(AppLanguage.text("settings.models.format.anthropic")).tag(ModelProviderFormat.anthropic)
-                    Text(AppLanguage.text("settings.models.format.openaiChat")).tag(ModelProviderFormat.openAIChat)
-                    Text(AppLanguage.text("settings.models.format.openaiResponses")).tag(ModelProviderFormat.openAIResponses)
-                    Text(AppLanguage.text("settings.models.format.geminiNative")).tag(ModelProviderFormat.geminiNative)
+            field(AppLanguage.text("settings.models.endpoints")) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(AppLanguage.text("settings.models.endpoints.hint"))
+                        .font(.caption2)
+                        .foregroundStyle(Weave.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                    ForEach(Array(endpoints.enumerated()), id: \.element.id) { index, draft in
+                        HStack(spacing: 6) {
+                            Picker("", selection: endpointFormatBinding(index)) {
+                                ForEach(ModelProviderFormat.allCases, id: \.self) { format in
+                                    Text(formatTitle(format)).tag(format)
+                                }
+                            }
+                            .labelsHidden()
+                            .pickerStyle(.menu)
+                            .frame(width: 190)
+                            TextField("https://api.example.com", text: endpointURLBinding(index))
+                                .textFieldStyle(.roundedBorder)
+                            Button {
+                                removeEndpoint(at: index)
+                            } label: {
+                                Image(systemName: "minus.circle")
+                            }
+                            .buttonStyle(.borderless)
+                            .disabled(endpoints.count <= 1)
+                            .help(Text(AppLanguage.text("settings.models.endpoint.remove")))
+                        }
+                        SecureField(AppLanguage.text(draft.saved ? "settings.models.keySaved" : "settings.models.keyMissing"),
+                                    text: keyBinding(for: draft.id))
+                            .textFieldStyle(.roundedBorder)
+                            .accessibilityLabel(Text(AppLanguage.text("settings.models.apiKey")))
+                    }
+                    Button {
+                        addEndpoint()
+                    } label: {
+                        Label(AppLanguage.text("settings.models.endpoint.add"), systemImage: "plus")
+                    }
+                    .controlSize(.small)
+                    .disabled(availableEndpointFormats.isEmpty)
                 }
-                .labelsHidden()
-                .pickerStyle(.menu)
-            }
-            field(AppLanguage.text("settings.models.baseURL")) {
-                TextField("https://api.example.com", text: $baseURL)
-                    .textFieldStyle(.roundedBorder)
-            }
-            field(AppLanguage.text("settings.models.apiKey")) {
-                SecureField(AppLanguage.text(existingKey ? "settings.models.keySaved" : "settings.models.keyMissing"), text: $apiKey)
-                    .textFieldStyle(.roundedBorder)
             }
             field(AppLanguage.text("settings.models.mappings")) {
                 VStack(alignment: .leading, spacing: 6) {
@@ -203,106 +276,72 @@ struct ModelConfigurationPage: View {
         }
     }
 
+    private var cardColumns: [GridItem] {
+        [GridItem(.adaptive(minimum: 330, maximum: 470), spacing: 14, alignment: .top)]
+    }
+
+    /// Every card gets the same fixed height, sized for the tallest quota panel
+    /// (one tile row is 88 pt plus 8 pt spacing), so the grid never shows
+    /// ragged, unevenly sized cards.
+    private var cardHeight: CGFloat {
+        let rows = max(1, providers.map { ProviderQuotaPanel.visibleLines(quotas[$0.id]?.quota).count }.max() ?? 1)
+        return 200 + CGFloat(rows - 1) * 96
+    }
+
     @ViewBuilder
-    private func providerCard(_ provider: ModelProvider) -> some View {
-        if provider.kind == .official {
-            officialProviderCard(provider)
+    private func providerIcon(_ provider: ModelProvider) -> some View {
+        if provider.kind == .official, let agent = provider.officialAgent {
+            AgentMark(agent: agent, size: 30)
         } else {
-            customProviderCard(provider)
+            ZStack {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Weave.thread.opacity(0.14))
+                Image(systemName: "server.rack")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(Weave.thread)
+            }
+            .frame(width: 30, height: 30)
         }
     }
 
-    private func officialProviderCard(_ provider: ModelProvider) -> some View {
-        let agent = provider.officialAgent ?? ""
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                if !agent.isEmpty { AgentMark(agent: agent, size: 22) }
-                Text(provider.name)
-                    .font(.body.weight(.semibold))
-                    .lineLimit(1)
-                Text(AppLanguage.text("settings.provider.officialBadge"))
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(Color.accentColor)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 1)
-                    .background(Color.accentColor.opacity(0.10))
-                    .clipShape(Capsule())
-                    .overlay(Capsule().strokeBorder(Color.accentColor.opacity(0.35)))
-                Spacer(minLength: 8)
-                Button(AppLanguage.text("settings.models.delete"), role: .destructive) { delete(provider) }
-                    .controlSize(.small)
-            }
-            if !agent.isEmpty {
-                AgentQuotaBlock(agent: agent, showsUsage: false).id(agent)
-            }
-        }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Weave.card)
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Weave.line))
+    private func kindBadge(_ kind: ModelProviderKind) -> some View {
+        let isOfficial = kind == .official
+        let accent = isOfficial ? Color.accentColor : Weave.muted
+        return Text(AppLanguage.text(isOfficial ? "settings.provider.officialBadge" : "settings.provider.custom"))
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(accent)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 1)
+            .background(accent.opacity(0.10))
+            .clipShape(Capsule())
+            .overlay(Capsule().strokeBorder(accent.opacity(0.35)))
     }
 
-    private func customProviderCard(_ provider: ModelProvider) -> some View {
-        let usedBy = store.settings.agentProviderSelections
-            .filter { $0.value == provider.id }
-            .map(\.key)
-            .sorted { HandoffModel.agentName($0) < HandoffModel.agentName($1) }
-        return VStack(alignment: .leading, spacing: 8) {
+    private func providerCard(_ provider: ModelProvider) -> some View {
+        return VStack(alignment: .leading, spacing: 11) {
             HStack(alignment: .top, spacing: 10) {
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 6) {
-                        Text(provider.name)
-                            .font(.body.weight(.semibold))
-                            .lineLimit(1)
-                        Text(formatTitle(provider.format))
-                            .font(.caption2)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 1)
-                            .overlay(Capsule().strokeBorder(Weave.line))
-                            .foregroundStyle(Weave.muted)
-                    }
-                    Text(provider.baseURL)
-                        .font(.system(.caption, design: .monospaced))
-                        .foregroundStyle(Weave.muted)
+                providerIcon(provider)
+                HStack(spacing: 6) {
+                    Text(provider.name)
+                        .font(.body.weight(.semibold))
                         .lineLimit(1)
-                        .truncationMode(.middle)
-                    if !provider.modelMappings.isEmpty {
-                        Text(provider.modelMappings.map { "\($0.trimmedFrom) → \($0.trimmedTo)" }.joined(separator: "  ·  "))
-                            .font(.caption2)
-                            .foregroundStyle(Weave.muted)
-                            .lineLimit(2)
-                    }
-                    if let balance = balances[provider.id] {
-                        if balance.loading {
-                            ProgressView().controlSize(.small)
-                        } else if let text = balance.text {
-                            Text(String(format: AppLanguage.text("settings.provider.balance"), text))
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(Color.green)
-                        } else if let error = balance.error {
-                            Text(error)
-                                .font(.caption2)
-                                .foregroundStyle(Weave.muted)
-                                .lineLimit(1)
-                        }
-                    }
+                        .help(provider.name)
+                    kindBadge(provider.kind)
                 }
-                Spacer(minLength: 8)
-                if !usedBy.isEmpty {
-                    Text(String(format: AppLanguage.text("settings.models.inUse"), usedBy.map { HandoffModel.agentName($0) }.joined(separator: "、")))
-                        .font(.caption2)
-                        .foregroundStyle(Weave.muted)
-                        .lineLimit(1)
+                Spacer(minLength: 6)
+                if provider.kind == .custom {
+                    Button(AppLanguage.text("settings.models.edit")) { startEdit(provider) }
+                        .controlSize(.small)
                 }
-                Button(AppLanguage.text("settings.models.edit")) { startEdit(provider) }
+                Button(AppLanguage.text("settings.models.delete"), role: .destructive) { pendingDeletion = provider }
                     .controlSize(.small)
-                Button(AppLanguage.text("settings.models.delete"), role: .destructive) { delete(provider) }
-                    .controlSize(.small)
+            }
+            ProviderQuotaPanel(state: quotas[provider.id]) {
+                refreshQuota(provider.id, force: true)
             }
         }
         .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, minHeight: cardHeight, maxHeight: cardHeight, alignment: .topLeading)
         .background(Weave.card)
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Weave.line))
@@ -329,30 +368,106 @@ struct ModelConfigurationPage: View {
         }
     }
 
-    private func refreshBalances() {
+    private var availableEndpointFormats: [ModelProviderFormat] {
+        ModelProviderFormat.allCases.filter { format in
+            !endpoints.contains { $0.format == format }
+        }
+    }
+
+    private func invalidateFetch() {
+        fetchGeneration = UUID()
+        fetching = false
+        fetchedModels = []
+        fetchNote = nil
+        fetchFailed = false
+    }
+
+    private func keyBinding(for id: UUID) -> Binding<String> {
+        Binding(get: { endpoints.first { $0.id == id }?.key ?? "" }, set: { key in
+            guard let index = endpoints.firstIndex(where: { $0.id == id }) else { return }
+            invalidateFetch()
+            endpoints[index].key = key
+        })
+    }
+
+    private func endpointFormatBinding(_ index: Int) -> Binding<ModelProviderFormat> {
+        Binding(
+            get: { endpoints.indices.contains(index) ? endpoints[index].format : .anthropic },
+            set: { value in
+                guard endpoints.indices.contains(index) else { return }
+                guard endpoints[index].format != value else { return }
+                invalidateFetch()
+                endpoints[index].clearCredential()
+                endpoints[index].format = value
+            }
+        )
+    }
+
+    private func endpointURLBinding(_ index: Int) -> Binding<String> {
+        Binding(
+            get: { endpoints.indices.contains(index) ? endpoints[index].baseURL : "" },
+            set: { value in
+                guard endpoints.indices.contains(index) else { return }
+                guard endpoints[index].baseURL != value else { return }
+                invalidateFetch()
+                endpoints[index].clearCredential()
+                endpoints[index].baseURL = value
+            }
+        )
+    }
+
+    private func addEndpoint() {
+        guard let format = availableEndpointFormats.first else { return }
+        invalidateFetch()
+        endpoints.append(EndpointDraft(format: format, baseURL: ""))
+    }
+
+    private func applyPreset(_ id: String) {
+        guard let preset = ModelProviderPresets.preset(id: id) else { return }
+        name = preset.name
+        endpoints = preset.endpoints.isEmpty
+            ? [EndpointDraft(format: .anthropic, baseURL: "")]
+            : preset.endpoints.map { EndpointDraft(format: $0.format, baseURL: $0.baseURL) }
+        mappings = preset.modelMappings
+        invalidateFetch()
+        if let suggestedKey = preset.suggestedKey {
+            for index in endpoints.indices { endpoints[index].key = suggestedKey }
+        }
+    }
+
+    private func removeEndpoint(at index: Int) {
+        guard endpoints.count > 1, endpoints.indices.contains(index) else { return }
+        invalidateFetch()
+        endpoints.remove(at: index)
+    }
+
+    private func refreshQuotas(force: Bool = false) {
         for provider in providers {
-            guard provider.kind == .custom,
-                  BalanceService.detect(baseURL: provider.baseURL) != nil,
-                  let key = try? ModelProviderKeychain.load(id: provider.id), !key.isEmpty else {
-                balances.removeValue(forKey: provider.id)
-                continue
-            }
-            let id = provider.id
-            let url = provider.baseURL
-            balances[id] = ProviderBalance(loading: true, text: nil, error: nil)
-            Task {
-                do {
-                    let quota = try await OfficialQuota.balance(baseURL: url, apiKey: key)
-                    if let line = quota.lines.first(where: { $0.amount != nil }) {
-                        let text = [line.amount, line.unit].compactMap { $0 }.joined(separator: " ")
-                        balances[id] = ProviderBalance(loading: false, text: text, error: nil)
-                    } else {
-                        balances[id] = ProviderBalance(loading: false, text: nil, error: nil)
-                    }
-                } catch {
-                    balances[id] = ProviderBalance(loading: false, text: nil, error: AccountQuotaCopy.message(error))
-                }
-            }
+            refreshQuota(provider.id, force: force)
+        }
+    }
+
+    private func refreshQuota(_ id: String, force: Bool = false) {
+        guard let provider = providers.first(where: { $0.id == id }) else { return }
+        let generation = (quotaRequestGeneration[id] ?? 0) + 1
+        quotaRequestGeneration[id] = generation
+        if !force, let cached = ProviderQuotaLoader.cached(providerID: id) {
+            // Fresh cached readout: paint it immediately, no spinner, no API call.
+            quotas[id] = cached
+            return
+        }
+        // Keep the previous readout on screen while the refresh is in flight.
+        let previous = quotas[id]
+        quotas[id] = ProviderQuotaState(
+            loading: true,
+            quota: previous?.quota,
+            checkedAt: previous?.checkedAt,
+            subtitle: previous?.subtitle
+        )
+        Task {
+            let state = await ProviderQuotaLoader.load(provider: provider, force: force)
+            guard quotaRequestGeneration[id] == generation else { return }
+            quotas[id] = state
         }
     }
 
@@ -406,36 +521,74 @@ struct ModelConfigurationPage: View {
     private func toggleModel(_ model: String) {
         if let index = mappings.firstIndex(where: { $0.trimmedTo == model }) {
             mappings.remove(at: index)
+        } else if let emptyIndex = mappings.firstIndex(where: { $0.trimmedFrom.isEmpty && $0.trimmedTo.isEmpty }) {
+            // Reuse an empty row the user just added instead of leaving it above
+            // the selected model and making "first row wins" misleading.
+            mappings[emptyIndex].to = model
         } else {
             mappings.append(ModelMapping(from: "", to: model))
         }
     }
 
+    private func credentials(for id: String, validated: [ModelProviderEndpoint], changesOnly: Bool = false) throws -> [(ModelProviderEndpoint, String)] {
+        let original = providers.first { $0.id == id && $0.kind == .custom }
+        return try zip(validated, endpoints).compactMap { endpoint, draft in
+            var key = draft.key.trimmingCharacters(in: .whitespacesAndNewlines)
+            if key.isEmpty, draft.saved, let original, original.endpoints.contains(endpoint) {
+                if changesOnly { return nil }
+                key = try ModelProviderKeychain.load(provider: original, endpoint: endpoint) ?? ""
+            }
+            guard !key.isEmpty, !key.contains(where: { $0.isNewline }) else {
+                throw CaptureError.invalid(AppLanguage.text("settings.models.endpointKeyRequired"))
+            }
+            return (endpoint, key)
+        }
+    }
+
     private func fetchModels() {
-        let url = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        let typedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        let savedKey = editingID.flatMap { try? ModelProviderKeychain.load(id: $0) } ?? ""
-        let key = typedKey.isEmpty ? savedKey : typedKey
-        guard !url.isEmpty, !key.isEmpty else {
-            fetchNote = AppLanguage.text("settings.models.fetchNeedsURL")
+        guard let id = editingID else { return }
+        let drafts: [(ModelProviderEndpoint, String)]
+        do {
+            drafts = try credentials(for: id, validated: validatedEndpoints())
+        } catch {
+            fetchNote = error.localizedDescription
             fetchFailed = true
             return
         }
+        let generation = UUID()
+        fetchGeneration = generation
         fetching = true
         fetchNote = nil
         fetchFailed = false
-        let format = self.format
         Task {
-            do {
-                let list = try await ModelProviderModelList.fetch(baseURL: url, apiKey: key, format: format)
-                fetchedModels = list
-                fetching = false
+            var merged: [String] = []
+            var firstFailure: Error?
+            for (draft, key) in drafts {
+                guard generation == fetchGeneration else { return }
+                do {
+                    let list = try await ModelProviderModelList.fetch(
+                        baseURL: draft.baseURL,
+                        apiKey: key,
+                        format: draft.format
+                    )
+                    for model in list where !merged.contains(model) {
+                        merged.append(model)
+                    }
+                } catch {
+                    if firstFailure == nil { firstFailure = error }
+                }
+            }
+            guard generation == fetchGeneration else { return }
+            fetching = false
+            if !merged.isEmpty {
+                fetchedModels = merged
                 fetchFailed = false
-                fetchNote = String(format: AppLanguage.text("settings.models.fetched"), list.count)
-            } catch {
-                fetching = false
+                fetchNote = String(format: AppLanguage.text("settings.models.fetched"), merged.count)
+            } else {
+                fetchedModels = []
                 fetchFailed = true
-                fetchNote = String(format: AppLanguage.text("settings.models.fetchFailed"), error.localizedDescription)
+                let message = firstFailure?.localizedDescription ?? AppLanguage.text("settings.models.fetchFailedGeneric")
+                fetchNote = String(format: AppLanguage.text("settings.models.fetchFailed"), message)
             }
         }
     }
@@ -445,11 +598,10 @@ struct ModelConfigurationPage: View {
         draftKind = .custom
         draftOfficialAgent = availableOfficialAgents.first ?? "claude"
         name = ""
-        format = .anthropic
-        baseURL = ""
-        apiKey = ""
+        selectedPresetID = ""
+        endpoints = [EndpointDraft(format: .anthropic, baseURL: "")]
+        invalidateFetch()
         mappings = []
-        existingKey = false
         feedback = nil
         fetchedModels = []
         fetchNote = nil
@@ -459,13 +611,21 @@ struct ModelConfigurationPage: View {
     private func startEdit(_ provider: ModelProvider) {
         editingID = provider.id
         draftKind = .custom
+        selectedPresetID = ""
         name = provider.name
-        format = provider.format
-        baseURL = provider.baseURL
-        apiKey = ""
+        endpoints = provider.endpoints.isEmpty
+            ? [EndpointDraft(format: provider.format, baseURL: provider.baseURL)]
+            : provider.endpoints.map { EndpointDraft(format: $0.format, baseURL: $0.baseURL) }
+        invalidateFetch()
         mappings = provider.modelMappings
-        existingKey = (try? ModelProviderKeychain.load(id: provider.id)).flatMap { $0.isEmpty ? nil : $0 } != nil
-        feedback = nil
+        do {
+            for (index, endpoint) in provider.endpoints.enumerated() {
+                endpoints[index].saved = try ModelProviderKeychain.contains(provider: provider, endpoint: endpoint)
+            }
+            feedback = nil
+        } catch {
+            feedback = ModelConfigurationFeedback(text: AppLanguage.text("settings.models.keyLocked"), isError: true)
+        }
         fetchedModels = []
         fetchNote = nil
         fetchFailed = false
@@ -474,11 +634,34 @@ struct ModelConfigurationPage: View {
     private func closeEditor() {
         editingID = nil
         draftKind = .custom
-        apiKey = ""
-        existingKey = false
+        selectedPresetID = ""
+        invalidateFetch()
+        endpoints = [EndpointDraft(format: .anthropic, baseURL: "")]
         fetchedModels = []
         fetchNote = nil
         fetchFailed = false
+    }
+
+    private func validatedEndpoints() throws -> [ModelProviderEndpoint] {
+        var seen = Set<ModelProviderFormat>()
+        var result: [ModelProviderEndpoint] = []
+        for draft in endpoints {
+            let url = draft.baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard ModelProviderEndpoint.isSafe(url) else {
+                throw CaptureError.invalid(AppLanguage.text("settings.models.urlInvalid"))
+            }
+            guard seen.insert(draft.format).inserted else {
+                throw CaptureError.invalid(String(
+                    format: AppLanguage.text("settings.models.endpointDuplicate"),
+                    formatTitle(draft.format)
+                ))
+            }
+            result.append(ModelProviderEndpoint(format: draft.format, baseURL: url))
+        }
+        guard !result.isEmpty else {
+            throw CaptureError.invalid(AppLanguage.text("settings.models.endpointRequired"))
+        }
+        return result
     }
 
     private func save() {
@@ -486,21 +669,14 @@ struct ModelConfigurationPage: View {
             guard let id = editingID, !id.isEmpty else { return }
             if draftKind == .official && editingIsNew {
                 try saveOfficial(id: id)
+                refreshQuotas()
                 return
             }
             let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmedName.isEmpty else {
                 throw CaptureError.invalid(AppLanguage.text("settings.models.nameRequired"))
             }
-            let url = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard let parts = URLComponents(string: url), let host = parts.host, !host.isEmpty,
-                  ["https", "http"].contains(parts.scheme?.lowercased() ?? ""),
-                  parts.user == nil, parts.password == nil, parts.query == nil, parts.fragment == nil,
-                  !url.contains(where: { $0.isNewline }),
-                  !apiKey.contains(where: { $0.isNewline })
-            else {
-                throw CaptureError.invalid(AppLanguage.text("settings.models.urlInvalid"))
-            }
+            let normalizedEndpoints = try validatedEndpoints()
             var normalized: [ModelMapping] = []
             for row in mappings {
                 let from = row.trimmedFrom
@@ -511,29 +687,32 @@ struct ModelConfigurationPage: View {
                 }
                 normalized.append(ModelMapping(from: from, to: to))
             }
-            let typedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-            var effectiveKey = typedKey
-            if effectiveKey.isEmpty {
-                effectiveKey = try ModelProviderKeychain.load(id: id) ?? ""
-                guard !effectiveKey.isEmpty else { throw AccountQuotaError.missingAPIKey }
-            }
-            let provider = ModelProvider(id: id, name: trimmedName, baseURL: url, format: format, modelMappings: normalized)
-            let previousModel = providers.first(where: { $0.id == id })?.defaultModel
-            try ModelProviderKeychain.save(effectiveKey, id: id)
-            store.update { settings in
-                if let index = settings.modelProviders.firstIndex(where: { $0.id == id }) {
-                    settings.modelProviders[index] = provider
-                } else {
-                    settings.modelProviders.append(provider)
+            let keys = try credentials(for: id, validated: normalizedEndpoints, changesOnly: true)
+            let provider = ModelProvider(
+                id: id,
+                name: trimmedName,
+                endpoints: normalizedEndpoints,
+                modelMappings: normalized,
+                kind: .custom
+            )
+            try ModelProviderKeychain.commit(previous: providers.first { $0.id == id }, next: provider, keys: keys) {
+                try store.commitProvider { settings in
+                    if let index = settings.modelProviders.firstIndex(where: { $0.id == id }) {
+                        settings.modelProviders[index] = provider
+                    } else {
+                        settings.modelProviders.append(provider)
+                    }
                 }
             }
-            reapplyAgents(using: provider, previousModel: previousModel)
             feedback = ModelConfigurationFeedback(
                 text: String(format: AppLanguage.text("settings.models.saved"), trimmedName),
                 isError: false
             )
             closeEditor()
-            refreshBalances()
+            ProviderQuotaLoader.invalidate(providerID: id)
+            refreshQuota(id)
+        } catch is ModelProviderKeychain.ChangeError {
+            feedback = ModelConfigurationFeedback(text: AppLanguage.text("settings.models.rollbackFailed"), isError: true)
         } catch {
             feedback = ModelConfigurationFeedback(text: error.localizedDescription, isError: true)
         }
@@ -554,7 +733,7 @@ struct ModelConfigurationPage: View {
             kind: .official,
             officialAgent: agent
         )
-        store.update { $0.modelProviders.append(provider) }
+        try store.commitProvider { $0.modelProviders.append(provider) }
         feedback = ModelConfigurationFeedback(
             text: String(format: AppLanguage.text("settings.models.saved"), provider.name),
             isError: false
@@ -562,44 +741,27 @@ struct ModelConfigurationPage: View {
         closeEditor()
     }
 
-    /// Providers already chosen by agents are re-written so connection and
-    /// model changes take effect immediately.
-    private func reapplyAgents(using provider: ModelProvider, previousModel: String?) {
-        let selected = store.settings.agentProviderSelections
-            .filter { $0.value == provider.id }
-            .map(\.key)
-        guard let key = try? ModelProviderKeychain.load(id: provider.id) else { return }
-        for agent in selected where AgentLiveConfig.supports(agent) {
-            try? AgentLiveConfigFile.apply(
-                agent: agent,
-                profile: AgentProviderProfile(kind: .custom, baseURL: provider.baseURL),
-                apiKey: key,
-                model: provider.defaultModel,
-                previousModel: previousModel,
-                format: provider.format
-            )
-        }
-    }
-
     private func delete(_ provider: ModelProvider) {
-        let affected = store.settings.agentProviderSelections
-            .filter { $0.value == provider.id }
-            .map(\.key)
-        for agent in affected {
-            if AgentLiveConfig.supports(agent) {
-                try? AgentLiveConfigFile.apply(
-                    agent: agent,
-                    profile: AgentProviderProfile(kind: .builtin, baseURL: ""),
-                    apiKey: nil,
-                    model: nil,
-                    previousModel: provider.defaultModel
-                )
+        do {
+            try ModelProviderKeychain.commit(previous: provider, next: nil, keys: []) {
+                try store.commitProvider { settings in
+                    for agent in settings.agentSelections(usingProviderID: provider.id).keys {
+                        settings.setAgentSelection(nil, for: agent)
+                    }
+                    for agent in Array(settings.agentEnabledProviders.keys) {
+                        settings.agentEnabledProviders[agent]?.removeAll { $0 == provider.id }
+                    }
+                    settings.modelProviders.removeAll { $0.id == provider.id }
+                }
             }
-            store.update { $0.agentProviderSelections.removeValue(forKey: agent) }
+        } catch {
+            let key = error is ModelProviderKeychain.ChangeError ? "settings.models.rollbackFailed" : "settings.models.deleteFailed"
+            feedback = ModelConfigurationFeedback(text: AppLanguage.text(key), isError: true)
+            return
         }
-        store.update { $0.modelProviders.removeAll { $0.id == provider.id } }
-        try? ModelProviderKeychain.remove(id: provider.id)
-        balances.removeValue(forKey: provider.id)
+        quotas.removeValue(forKey: provider.id)
+        quotaRequestGeneration[provider.id, default: 0] += 1
+        ProviderQuotaLoader.invalidate(providerID: provider.id)
         if editingID == provider.id { closeEditor() }
         feedback = ModelConfigurationFeedback(
             text: String(format: AppLanguage.text("settings.models.deleted"), provider.name),
@@ -613,8 +775,15 @@ private struct ModelConfigurationFeedback {
     let isError: Bool
 }
 
-private struct ProviderBalance {
-    var loading = true
-    var text: String?
-    var error: String?
+private struct EndpointDraft: Identifiable, Equatable {
+    let id = UUID()
+    var format: ModelProviderFormat
+    var baseURL: String
+    var key = ""
+    var saved = false
+
+    mutating func clearCredential() {
+        key = ""
+        saved = false
+    }
 }

@@ -31,6 +31,12 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var modelProviders: [ModelProvider]
     /// Provider profile chosen for each agent (profile id). Absent means the official login.
     public var agentProviderSelections: [String: String]
+    /// Rich per-agent selection: provider profile, wire format, and model.
+    public var agentModelSelections: [String: AgentModelSelection]
+    /// Model providers switched on for each agent. The conversation asks which
+    /// enabled provider to answer with; nothing is written to the agent's own
+    /// config. An absent key enables every compatible provider by default.
+    public var agentEnabledProviders: [String: [String]]
     /// Known agents the user turned off. An absent key keeps every agent on.
     public var disabledAgents: Set<String>
     /// Enabled agents hidden from the rail and filter chips. They still capture.
@@ -55,6 +61,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
         agentProviders: [String: AgentProviderProfile] = [:],
         modelProviders: [ModelProvider] = [],
         agentProviderSelections: [String: String] = [:],
+        agentModelSelections: [String: AgentModelSelection] = [:],
+        agentEnabledProviders: [String: [String]] = [:],
         disabledAgents: Set<String> = [],
         hiddenAgents: Set<String> = []
     ) {
@@ -72,13 +80,22 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.apiAccounts = apiAccounts
         self.agentProviders = agentProviders
         self.modelProviders = modelProviders
-        self.agentProviderSelections = agentProviderSelections
+        let resolvedSelections = agentModelSelections.isEmpty
+            ? Self.migratedSelections(from: agentProviderSelections, providers: modelProviders)
+            : agentModelSelections
+        self.agentModelSelections = resolvedSelections
+        self.agentProviderSelections = resolvedSelections.mapValues(\.providerID)
+        if agentEnabledProviders.isEmpty && !resolvedSelections.isEmpty {
+            self.agentEnabledProviders = Self.migratedEnabledProviders(from: resolvedSelections)
+        } else {
+            self.agentEnabledProviders = agentEnabledProviders
+        }
         self.disabledAgents = disabledAgents
         self.hiddenAgents = hiddenAgents
     }
 
     private enum CodingKeys: String, CodingKey {
-        case claudeProjectsPath, codexSessionsPath, dshSessionsPath, cursorUserPath, antigravityPath, databasePath, watchAutomatically, scanIntervalSeconds, appearance, language, notificationsEnabled, apiAccounts, agentProviders, modelProviders, agentProviderSelections, disabledAgents, hiddenAgents
+        case claudeProjectsPath, codexSessionsPath, dshSessionsPath, cursorUserPath, antigravityPath, databasePath, watchAutomatically, scanIntervalSeconds, appearance, language, notificationsEnabled, apiAccounts, agentProviders, modelProviders, agentProviderSelections, agentModelSelections, agentEnabledProviders, disabledAgents, hiddenAgents
     }
 
     /// Missing or unknown keys fall back to defaults so older files stay readable.
@@ -101,9 +118,122 @@ public struct AppSettings: Codable, Equatable, Sendable {
         apiAccounts = try container.decodeIfPresent([ManagedAPIAccount].self, forKey: .apiAccounts) ?? []
         agentProviders = try container.decodeIfPresent([String: AgentProviderProfile].self, forKey: .agentProviders) ?? [:]
         modelProviders = try container.decodeIfPresent([ModelProvider].self, forKey: .modelProviders) ?? []
-        agentProviderSelections = try container.decodeIfPresent([String: String].self, forKey: .agentProviderSelections) ?? [:]
+        let legacySelections = try container.decodeIfPresent([String: String].self, forKey: .agentProviderSelections) ?? [:]
+        let decodedSelections = try container.decodeIfPresent([String: AgentModelSelection].self, forKey: .agentModelSelections) ?? [:]
+        if decodedSelections.isEmpty {
+            let migrated = Self.migratedSelections(from: legacySelections, providers: modelProviders)
+            agentModelSelections = migrated
+            agentProviderSelections = migrated.mapValues(\.providerID)
+        } else {
+            agentModelSelections = decodedSelections
+            agentProviderSelections = decodedSelections.mapValues(\.providerID)
+        }
+        if let decodedEnabled = try container.decodeIfPresent([String: [String]].self, forKey: .agentEnabledProviders) {
+            agentEnabledProviders = decodedEnabled
+        } else {
+            agentEnabledProviders = Self.migratedEnabledProviders(from: agentModelSelections)
+        }
         disabledAgents = try container.decodeIfPresent(Set<String>.self, forKey: .disabledAgents) ?? []
         hiddenAgents = try container.decodeIfPresent(Set<String>.self, forKey: .hiddenAgents) ?? []
+    }
+
+    /// Selection for one agent. Falls back to the legacy provider-id map when
+    /// settings were written by an older build or edited in tests.
+    public func agentSelection(for agent: String) -> AgentModelSelection? {
+        if let selection = agentModelSelections[agent] { return selection }
+        guard let providerID = agentProviderSelections[agent],
+              let provider = modelProviders.first(where: { $0.id == providerID }),
+              let endpoint = provider.compatibleEndpoint(for: agent) ?? provider.endpoints.first else {
+            return nil
+        }
+        return AgentModelSelection(providerID: providerID, format: endpoint.format, model: provider.defaultModel)
+    }
+
+    /// Updates both the rich selection map and the legacy provider-id map.
+    public mutating func setAgentSelection(_ selection: AgentModelSelection?, for agent: String) {
+        if let selection {
+            agentModelSelections[agent] = selection
+            agentProviderSelections[agent] = selection.providerID
+        } else {
+            agentModelSelections.removeValue(forKey: agent)
+            agentProviderSelections.removeValue(forKey: agent)
+        }
+    }
+
+    public func agentSelections(usingProviderID providerID: String) -> [String: AgentModelSelection] {
+        var result: [String: AgentModelSelection] = [:]
+        let agents = Set(agentModelSelections.keys).union(agentProviderSelections.keys)
+        for agent in agents {
+            if let selection = agentSelection(for: agent), selection.providerID == providerID {
+                result[agent] = selection
+            }
+        }
+        return result
+    }
+
+    // MARK: - Enabled model providers
+
+    /// Providers switched on for an agent. When no explicit choice was saved,
+    /// every custom provider compatible with that agent is enabled.
+    public func enabledProviderIDs(for agent: String) -> Set<String> {
+        let compatibleIDs = Set(
+            modelProviders
+                .filter { $0.kind == .custom && $0.isCompatible(with: agent) }
+                .map(\.id)
+        )
+        if let explicit = agentEnabledProviders[agent] {
+            return Set(explicit).intersection(compatibleIDs)
+        }
+        return compatibleIDs
+    }
+
+    /// Provider profiles, in their configured order, that the agent can use
+    /// without mutating the agent's config.
+    public func enabledProviders(for agent: String) -> [ModelProvider] {
+        let ids = enabledProviderIDs(for: agent)
+        return modelProviders.filter { $0.kind == .custom && ids.contains($0.id) }
+    }
+
+    public mutating func setProviderEnabled(_ providerID: String, _ enabled: Bool, for agent: String) {
+        var ids = enabledProviderIDs(for: agent)
+        if enabled {
+            ids.insert(providerID)
+        } else {
+            ids.remove(providerID)
+        }
+        agentEnabledProviders[agent] = ids.sorted()
+    }
+
+    private static func migratedEnabledProviders(
+        from selections: [String: AgentModelSelection]
+    ) -> [String: [String]] {
+        var result: [String: [String]] = [:]
+        for (agent, selection) in selections where !selection.providerID.isEmpty {
+            result[agent] = [selection.providerID]
+        }
+        return result
+    }
+
+    /// Migrates the pre-model-selection settings map (`agent -> provider id`)
+    /// into a rich selection using the first compatible endpoint and model.
+    private static func migratedSelections(
+        from legacy: [String: String],
+        providers: [ModelProvider]
+    ) -> [String: AgentModelSelection] {
+        var result: [String: AgentModelSelection] = [:]
+        for (agent, providerID) in legacy {
+            guard !providerID.isEmpty,
+                  let provider = providers.first(where: { $0.id == providerID }),
+                  let endpoint = provider.compatibleEndpoint(for: agent) ?? provider.endpoints.first else {
+                continue
+            }
+            result[agent] = AgentModelSelection(
+                providerID: providerID,
+                format: endpoint.format,
+                model: provider.defaultModel
+            )
+        }
+        return result
     }
 
     public func agentEnabled(_ id: String) -> Bool {
@@ -156,7 +286,15 @@ public struct AppSettings: Codable, Equatable, Sendable {
         home: URL = FileManager.default.homeDirectoryForCurrentUser
     ) -> CaptureConfiguration {
         let paths = resolvedPaths(environment: environment, home: home)
-        return CaptureConfiguration(codexRoot: paths.codexSessions, dshRoot: paths.dshSessions, databaseURL: paths.database, deviceIdentityDirectory: SettingsFile.defaultURL(environment: environment, home: home).deletingLastPathComponent(), cursorUserRoot: paths.cursorUser, antigravityRoot: paths.antigravityRoot, claudeRoot: paths.claudeProjects)
+        let data = environment["XDG_DATA_HOME"].map { URL(fileURLWithPath: $0) } ?? home.appendingPathComponent(".local/share")
+        let grok = environment["GROK_HOME"].map { URL(fileURLWithPath: $0) } ?? home.appendingPathComponent(".grok")
+        let additional = [
+            "opencode": data.appendingPathComponent("opencode/opencode.db"),
+            "mimo": data.appendingPathComponent("mimocode/mimocode.db"),
+            "zcode": home.appendingPathComponent(".zcode/cli/db/db.sqlite"),
+            "grokbuild": grok.appendingPathComponent("sessions")
+        ].filter { agentEnabled($0.key) }
+        return CaptureConfiguration(codexRoot: paths.codexSessions, dshRoot: paths.dshSessions, databaseURL: paths.database, deviceIdentityDirectory: SettingsFile.defaultURL(environment: environment, home: home).deletingLastPathComponent(), cursorUserRoot: paths.cursorUser, antigravityRoot: paths.antigravityRoot, claudeRoot: paths.claudeProjects, additionalRoots: additional)
     }
 
     /// Returns a standardized absolute path, or nil for blank/relative input.
@@ -230,7 +368,12 @@ public enum SettingsFile {
         )
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        try encoder.encode(settings).write(to: url, options: .atomic)
-        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        let tmp = url.deletingLastPathComponent().appendingPathComponent(".settings-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let data = try encoder.encode(settings)
+        guard FileManager.default.createFile(atPath: tmp.path, contents: data, attributes: [.posixPermissions: 0o600]) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        guard rename(tmp.path, url.path) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
     }
 }

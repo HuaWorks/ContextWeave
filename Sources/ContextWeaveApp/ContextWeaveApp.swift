@@ -1,3 +1,4 @@
+import ContextWeaveCore
 import SwiftUI
 import AppKit
 
@@ -68,10 +69,26 @@ enum WindowSizing {
 @MainActor
 final class ApplicationDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
+        for name in [NSWorkspace.willSleepNotification, NSWorkspace.sessionDidResignActiveNotification] {
+            NSWorkspace.shared.notificationCenter.addObserver(
+                self, selector: #selector(clearCredentials(_:)), name: name, object: nil
+            )
+        }
+        DistributedNotificationCenter.default().addObserver(
+            self, selector: #selector(clearCredentials(_:)), name: Notification.Name("com.apple.screenIsLocked"), object: nil
+        )
         RunNotifier.shared.start()
         if let url = Bundle.appResources.url(forResource: "AppIcon", withExtension: "png"),
            let icon = NSImage(contentsOf: url) {
             NSApplication.shared.applicationIconImage = icon
         }
+    }
+
+    @objc private func clearCredentials(_ notification: Notification) {
+        ModelProviderKeychain.clearCache()
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        ModelProviderKeychain.clearCache()
     }
 }

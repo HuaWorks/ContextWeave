@@ -32,8 +32,8 @@ enum AgentAppCatalog {
         spec("codex", "Codex", binaries: ["codex"], install: "npm i -g @openai/codex@latest", hint: "agents.page.viaNpm", captures: true, mcp: true),
         spec("cursor", "Cursor", binaries: ["cursor"], hint: "agents.page.viaApp", captures: true, mcp: true),
         spec("gemini", "Gemini CLI", binaries: ["gemini"], install: "npm i -g @google/gemini-cli@latest", hint: "agents.page.viaNpm"),
-        spec("grokbuild", "Grok Build", binaries: ["grok"], extraDirectories: [".grok/bin"], install: grokInstall, hint: "agents.page.viaNpm"),
-        spec("opencode", "OpenCode", binaries: ["opencode"], install: opencodeInstall, hint: "agents.page.viaScript"),
+        spec("grokbuild", "Grok Build", binaries: ["grok"], extraDirectories: [".grok/bin"], install: grokInstall, hint: "agents.page.viaNpm", captures: true),
+        spec("opencode", "OpenCode", binaries: ["opencode"], extraDirectories: [".opencode/bin"], configDirectory: ".local/share/opencode", install: opencodeInstall, hint: "agents.page.viaScript", captures: true),
         spec("openclaw", "OpenClaw", binaries: ["openclaw"], install: "npm i -g openclaw@latest", hint: "agents.page.viaNpm"),
         spec("hermes", "Hermes", binaries: ["hermes"], install: hermesInstall, hint: "agents.page.viaScript"),
         spec("pi", "Pi", binaries: ["pi"], install: "npm i -g @earendil-works/pi-coding-agent@latest", hint: "agents.page.viaNpm"),
@@ -45,7 +45,8 @@ enum AgentAppCatalog {
         spec("copilot", "GitHub Copilot CLI", binaries: ["copilot"], install: "npm i -g @github/copilot@latest", hint: "agents.page.viaNpm"),
         spec("workbuddy", "WorkBuddy", configDirectory: ".workbuddy", hint: "agents.page.viaConfig"),
         spec("codebuddy", "CodeBuddy", binaries: ["codebuddy"], install: "npm i -g @tencent-ai/codebuddy-code@latest", hint: "agents.page.viaNpm"),
-        spec("zcode", "ZCode", configDirectory: ".zcode", hint: "agents.page.viaConfig")
+        spec("mimo", "MiMo Code", binaries: ["mimo"], extraDirectories: [".mimo/bin", ".mimocode/bin"], configDirectory: ".local/share/mimocode", hint: "agents.page.viaConfig", captures: true),
+        spec("zcode", "ZCode", binaries: ["zcode"], extraDirectories: [".zcode/bin"], configDirectory: ".zcode", hint: "agents.page.viaConfig", captures: true)
     ]
 
     static func name(_ id: String) -> String {

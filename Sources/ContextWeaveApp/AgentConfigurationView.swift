@@ -109,7 +109,14 @@ struct AgentConfigurationPage: View {
                     }
                 }
                 configCard(AppLanguage.text("agents.page.provider")) {
-                    AgentProviderEditor(agent: item.agent).id(item.agent)
+                    if AnswerAgent.supported.contains(item.agent) {
+                        AgentProviderEditor(agent: item.agent).id(item.agent)
+                    } else {
+                        Text(AppLanguage.text("agents.page.providerUnsupported"))
+                            .font(.caption)
+                            .foregroundStyle(Weave.muted)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
             }
             .padding(24)

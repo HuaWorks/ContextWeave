@@ -39,7 +39,16 @@ struct MCPManagementPage: View {
     private static let agentColumn: CGFloat = 104
 
     private var files: [(agent: String, url: URL)] {
-        [
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let env = ProcessInfo.processInfo.environment
+        let config = env["XDG_CONFIG_HOME"].map { URL(fileURLWithPath: $0) } ?? home.appendingPathComponent(".config")
+        let grok = env["GROK_HOME"].map { URL(fileURLWithPath: $0) } ?? home.appendingPathComponent(".grok")
+        let mimo = env["MIMOCODE_HOME"].map { URL(fileURLWithPath: $0) } ?? config.appendingPathComponent("mimocode")
+        return [
+            ("opencode", config.appendingPathComponent("opencode/opencode.json")),
+            ("mimo", mimo.appendingPathComponent("mimocode.json")),
+            ("zcode", home.appendingPathComponent(".zcode/cli/config.json")),
+            ("grokbuild", grok.appendingPathComponent("config.toml")),
             ("codex", AppPaths.codexHome.appendingPathComponent("config.toml")),
             ("dsh", AppPaths.dshHome.appendingPathComponent("cordis.patch.yml")),
             ("cursor", AppPaths.cursorHome.appendingPathComponent("mcp.json")),
@@ -50,7 +59,7 @@ struct MCPManagementPage: View {
 
     private var enabledAgents: [String] {
         let installed = installedAgents ?? []
-        return HandoffService.supportedAgents.filter {
+        return files.map { $0.agent }.filter {
             installed.contains($0) && store.settings.agentShown($0)
         }
     }
@@ -71,7 +80,9 @@ struct MCPManagementPage: View {
                     if enabledAgents.isEmpty {
                         notice(AppLanguage.text("settings.mcp.noAgents"))
                     } else {
-                        matrix
+                        ScrollView(.horizontal) {
+                            matrix.frame(minWidth: CGFloat(enabledAgents.count) * Self.agentColumn + 260)
+                        }
                     }
                 }
                 if let feedback {
@@ -208,6 +219,7 @@ struct MCPManagementPage: View {
     }
 
     private static func isSupportedName(_ name: String, agent: String) -> Bool {
+        if ["opencode", "mimo", "zcode"].contains(agent) { return name == "contextweave" }
         guard agent == "dsh" else { return true }
         return name.range(of: #"^[A-Za-z0-9_-]{1,32}$"#, options: .regularExpression) != nil
     }

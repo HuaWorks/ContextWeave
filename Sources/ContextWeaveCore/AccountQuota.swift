@@ -210,7 +210,7 @@ public enum AccountQuotaParser {
             let unlimited = credits["unlimited"] as? Bool ?? false
             let balance = trimmed(credits["balance"]) ?? (credits["balance"] as? NSNumber).map { $0.stringValue }
             if unlimited || balance != nil || (credits["has_credits"] as? Bool == true) {
-                lines.append(QuotaLine(id: "credits", kind: .credits, amount: balance, unit: "credits", unlimited: unlimited))
+                lines.append(QuotaLine(id: "credits", kind: .credits, amount: balance, unit: "Credits", unlimited: unlimited))
             }
         }
         guard plan != nil || !lines.isEmpty else { throw AccountQuotaError.invalidResponse }
@@ -317,6 +317,35 @@ public enum AccountQuotaParser {
         return AccountQuota(plan: "Xiaomi MiMo", lines: lines)
     }
 
+    /// Token Plan (`tp-` / `ttp-` keys) uses its own credit quota instead of a
+    /// cash balance: GET /v1/platform/token_plan.
+    public static func mimoTokenPlan(_ data: Data) throws -> AccountQuota {
+        guard let root = jsonObject(data),
+              let quota = root["quota"] as? [String: Any],
+              let total = number(quota["total_credits"]) else {
+            throw AccountQuotaError.invalidResponse
+        }
+        let used = number(quota["used_credits"]) ?? 0
+        let remaining = max(0, number(quota["remaining_credits"]) ?? (total - used))
+        let percent = total > 0 ? min(100, max(0, remaining / total * 100)) : nil
+        let planCode = trimmed(root["plan_code"])
+        let endAt = tokenPlanDate((root["period"] as? [String: Any])?["end_at"])
+        return AccountQuota(
+            plan: planCode,
+            lines: [
+                QuotaLine(
+                    id: "token-plan",
+                    kind: .credits,
+                    scopeName: planCode,
+                    remainingPercent: percent,
+                    amount: formatCredits(remaining),
+                    unit: "Credits",
+                    resetsAt: endAt
+                )
+            ]
+        )
+    }
+
     private static func geminiTier(_ model: String) -> String {
         if model.contains("flash-lite") { return "Flash Lite" }
         if model.contains("flash") { return "Flash" }
@@ -335,6 +364,28 @@ public enum AccountQuotaParser {
 
     private static func formatAmount(_ value: Double) -> String {
         String(format: "%.2f", value)
+    }
+
+    private static func formatCredits(_ value: Double) -> String {
+        let formatter = NumberFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.numberStyle = .decimal
+        formatter.groupingSeparator = ","
+        formatter.usesGroupingSeparator = true
+        formatter.maximumFractionDigits = value.rounded() == value ? 0 : 2
+        formatter.minimumFractionDigits = 0
+        return formatter.string(from: NSNumber(value: value)) ?? String(format: "%.0f", value)
+    }
+
+    /// Token Plan period timestamps are UTC without a zone suffix:
+    /// `YYYY-MM-DD HH:mm:ss`.
+    private static func tokenPlanDate(_ value: Any?) -> Date? {
+        guard let text = trimmed(value) else { return nil }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(identifier: "UTC")
+        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        return formatter.date(from: text)
     }
 
     public static func deepSeekBalance(_ data: Data) throws -> AccountQuota {
@@ -427,8 +478,8 @@ public enum APIAccountKeychain {
 }
 
 public enum AccountQuotaService {
-    public static func claude(now: Date = Date()) async throws -> AccountQuota {
-        guard let data = try ClaudeLoginKeychain.load() else { throw AccountQuotaError.missingCredential }
+    public static func claude(now: Date = Date(), interactive: Bool = true) async throws -> AccountQuota {
+        guard let data = try ClaudeLoginKeychain.load(interactive: interactive) else { throw AccountQuotaError.missingCredential }
         let token = try claudeAccessToken(data, now: now)
         return try await AccountQuotaClient.claude(accessToken: token)
     }
@@ -504,13 +555,14 @@ enum AccountQuotaClient {
 }
 
 enum ClaudeLoginKeychain {
-    static func load() throws -> Data? {
-        let query: [String: Any] = [
+    static func load(interactive: Bool) throws -> Data? {
+        var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: "Claude Code-credentials",
             kSecReturnData as String: true,
             kSecMatchLimit as String: kSecMatchLimitOne
         ]
+        if !interactive { preventKeychainInteraction(&query) }
         var result: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
         if status == errSecItemNotFound { return nil }
@@ -545,7 +597,7 @@ func codexSession(_ data: Data, now: Date) throws -> CodexSession {
     return CodexSession(token: token, accountID: accountID)
 }
 
-private final class QuotaNoRedirects: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+final class QuotaNoRedirects: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
         completionHandler(nil)
     }

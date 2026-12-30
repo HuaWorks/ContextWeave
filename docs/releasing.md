@@ -9,6 +9,8 @@
 
 Stable tags use `vMAJOR.MINOR.PATCH` and must point to a commit reachable from `main`. Pushing a tag builds and tests the app on macOS, signs the arm64 DMG, and submits it to Apple. Resume that submission to generate the notarized package and create its draft GitHub Release.
 
+Public builds and the mounted app checked before signing the appcast must pass `scripts/verify-keychain-identity.sh`. It checks the app signature and compares the compiled designated requirement against the verified 0.1.5 release. Keep the Developer ID team and `local.contextweave.app` identifier stable. A mismatch requires reviewing the signing change and testing credential access across a signed upgrade before changing the baseline. Use a disposable test account and a test key. Quit and relaunch after upgrading to exclude in-memory cache hits. Ad-hoc packages cannot validate authorization continuity.
+
 In GitHub repository settings, create the `macos-release` environment and configure its secrets:
 
 | Secret | Value |

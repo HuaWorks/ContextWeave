@@ -35,6 +35,7 @@ hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$dmg" >/dev/null
 mounted=true
 app="$mount/ContextWeave.app"
 codesign --verify --strict -R="$requirement" "$app"
+./scripts/verify-keychain-identity.sh "$app"
 plist="$app/Contents/Info.plist"
 version=$(plutil -extract CFBundleShortVersionString raw "$plist")
 build=$(plutil -extract CFBundleVersion raw "$plist")

@@ -9,7 +9,6 @@ struct SessionFocus: Equatable {
 
 @MainActor
 final class HandoffModel: ObservableObject {
-    @Published var codexProjects = CodexProjectCatalog()
     @Published var sessions: [SessionSummary] = []
     @Published var archivedSessions: [SessionSummary] = []
     @Published var projects: [String] = []
@@ -27,8 +26,11 @@ final class HandoffModel: ObservableObject {
     private var configuration: CaptureConfiguration
     private var service: HandoffService?
     private var watcher: SourceWatcher?
-    private var cadence: Task<Void, Never>?
+    @Published private(set) var exchanges: [SessionID: [AnswerExchange]] = [:]
+    @Published private(set) var answerErrors: [SessionID: String] = [:]
+    @Published private var answering: [SessionID: Task<Void, Never>] = [:]
     private var liveCheck: Task<Void, Never>?
+    private var cadence: Task<Void, Never>?
     private var active = false
     private var draining = false
     private var queuedSources: Set<String> = []
@@ -62,6 +64,19 @@ final class HandoffModel: ObservableObject {
         guard let id = try? SessionID(agent: agent, externalID: externalID) else { return }
         sessionFocus = SessionFocus(id: id, token: UUID())
     }
+
+    @Published private(set) var missingSources: Set<SessionID> = []
+
+    func setArchive(_ id: SessionID, archived: Bool) async {
+        guard let service else { return }
+        do {
+            try await service.setArchive(id, archived: archived)
+            while publishingScan { await Task.yield() }
+            await publishScanProgress(service)
+        } catch { self.error = error.localizedDescription }
+    }
+
+    func tokenUsage() async throws -> [TokenRecord] { try await service?.tokenUsage() ?? [] }
 
     func capturedUsage() async -> [AgentUsageRecord] {
         guard let service else { return [] }
@@ -100,10 +115,13 @@ final class HandoffModel: ObservableObject {
             }
             return
         }
+        answering.values.forEach { $0.cancel() }
+        answering.removeAll()
+        exchanges.removeAll()
+        answerErrors.removeAll()
         configuration = newConfiguration
         service = nil
         configureService(newConfiguration)
-        codexProjects = CodexProjectCatalog()
         sessions = []
         archivedSessions = []
         projects = []
@@ -175,16 +193,16 @@ final class HandoffModel: ObservableObject {
         publishingScan = true
         defer { publishingScan = false }
         do {
-            let catalog = await source.codexProjectCatalog()
             let loaded = try await source.displaySessions()
             let loadedArchived = try await source.displayArchivedSessions()
             let loadedProjects = try await source.projects()
             let loadedWorkspaces = try await source.workspaceBindings()
+            let missing = try await source.missingSources()
             let loadedStats = try await source.stats()
             guard service === source else { return }
-            codexProjects = catalog
             projects = loadedProjects
             workspaces = loadedWorkspaces
+            missingSources = missing
             stats = loadedStats
             noteFinishedRuns(from: loaded)
             sessions = loaded
@@ -262,15 +280,110 @@ final class HandoffModel: ObservableObject {
     }
 
     /// Clipboard text naming the open conversation so another agent can read it through MCP.
-    func continuationText(project: String, session: SessionID) async -> String? {
+    func handoff(project: String, session: SessionID, direct: Bool) async throws -> (String, String) {
+        guard let service else { throw CaptureError.invalid("Storage unavailable") }
+        let chinese = AppLanguage.locale(for: settingsStore.settings.language).identifier.hasPrefix("zh")
+        let prompt = try await MCPHandler.continuationPrompt(service: service, project: project, id: session,
+                                                             direct: direct, chinese: chinese)
+        let path = try await service.resolveProjectReference(project)
+        guard self.service === service else { throw CancellationError() }
+        return (path, direct ? prompt : HandoffLaunch.mask(prompt))
+    }
+
+    func isAnswering(_ id: SessionID) -> Bool { answering[id] != nil }
+
+    func cancelAnswer(_ id: SessionID) { answering[id]?.cancel() }
+
+    func sendQuestion(question: String, agent: String, project: String, session id: SessionID,
+                      providerID: String?, model: String?) -> Bool {
+        guard let service, answering[id] == nil else { return false }
+        let pending = AnswerExchange(question: question, agent: agent)
+        exchanges[id, default: []].append(pending)
+        let chinese = AppLanguage.locale(for: settingsStore.settings.language).identifier.hasPrefix("zh")
+        answering[id] = Task {
+            defer { if self.service === service { answering[id] = nil } }
+            var exchange = pending
+            var failure = "ask.contextFailed"
+            do {
+                let context = try await service.context(
+                    project: project, targetAgent: agent, budget: 8_000, task: question, sessionID: id
+                )
+                try Task.checkCancellation()
+                failure = "settings.models.endpointKeyRequired"
+                let route = try await providerRoute(providerID: providerID, model: model, agent: agent)
+                failure = "ask.failed"
+                let prompt = AnswerPrompt.build(context: context, question: question, chinese: chinese)
+                exchange.answer = try await AnswerRunner.run(agent: agent, prompt: prompt, provider: route).text
+            } catch is KeychainError {
+                exchange.failure = AppLanguage.text("settings.models.keyLocked")
+            } catch {
+                exchange.failure = AppLanguage.text(failure)
+            }
+            guard self.service === service else { return }
+            if Task.isCancelled {
+                exchanges[id]?.removeAll { $0.id == pending.id }
+                return
+            }
+            exchange.finishedAt = Date()
+            if let index = exchanges[id]?.firstIndex(where: { $0.id == pending.id }) {
+                exchanges[id]?[index] = exchange
+            }
+            do { try await service.saveAnswer(exchange, for: id) }
+            catch {
+                if self.service === service { answerErrors[id] = AppLanguage.text("ask.saveFailed") }
+            }
+        }
+        return true
+    }
+
+    /// Builds the per-invocation provider override for a direct answer. No
+    /// agent config is read or written; the profile only feeds this one run.
+    private func providerRoute(providerID: String?, model: String?, agent: String) async throws -> AnswerProviderRoute? {
+        guard let providerID, !providerID.isEmpty else { return nil }
+        guard settingsStore.settings.enabledProviderIDs(for: agent).contains(providerID),
+              let provider = settingsStore.settings.modelProviders.first(where: {
+            $0.id == providerID && $0.kind == .custom
+        }) else {
+            throw AnswerEngineError.failed("The selected model provider is no longer available")
+        }
+        guard let format = provider.endpoints.map(\.format).first(where: { AnswerAgent.supports(format: $0, for: agent) }),
+              let endpoint = provider.endpoint(for: format) else {
+            throw AnswerEngineError.failed("This model provider is not compatible with \(agent)")
+        }
+        let stored = try await Task.detached(priority: .userInitiated) {
+            try ModelProviderKeychain.load(provider: provider, endpoint: endpoint)
+        }.value
+        try Task.checkCancellation()
+        guard settingsStore.settings.enabledProviderIDs(for: agent).contains(providerID),
+              settingsStore.settings.modelProviders.contains(provider),
+              let key = stored, !key.isEmpty else {
+            throw AnswerEngineError.failed("This model provider has no saved API key")
+        }
+        let resolved = provider.resolvedModel(for: AgentModelSelection(providerID: provider.id, format: format, model: model))
+        guard let resolved, !resolved.isEmpty else {
+            throw AnswerEngineError.failed("Pick a model for this provider first")
+        }
+        return AnswerProviderRoute(
+            name: provider.name,
+            format: format,
+            baseURL: endpoint.baseURL,
+            apiKey: key,
+            model: resolved
+        )
+    }
+
+    func loadAnswers(for id: SessionID) async {
+        guard let service else { return }
         do {
-            guard let service else { return nil }
-            let brief = try await service.continuation(project: project, session: session)
-            let chinese = Locale.preferredLanguages.first?.lowercased().hasPrefix("zh") ?? true
-            return ContinuationPrompt.text(brief, chinese: chinese)
+            var saved = try await service.answers(for: id)
+            guard self.service === service, !Task.isCancelled else { return }
+            for index in saved.indices where saved[index].failure != nil {
+                saved[index].failure = AppLanguage.text("ask.failed")
+            }
+            exchanges[id] = AnswerExchange.merging(saved: saved, local: exchanges[id] ?? [])
+            if answerErrors[id] == AppLanguage.text("ask.loadFailed") { answerErrors[id] = nil }
         } catch {
-            self.error = error.localizedDescription
-            return nil
+            if self.service === service, !Task.isCancelled { answerErrors[id] = AppLanguage.text("ask.loadFailed") }
         }
     }
 
@@ -283,6 +396,7 @@ final class HandoffModel: ObservableObject {
         if configuration.cursorUserRoot != nil { sources.insert("cursor") }
         if configuration.claudeRoot != nil { sources.insert("claude") }
         if configuration.antigravityRoot != nil { sources.insert("antigravity") }
+        sources.formUnion(configuration.additionalRoots.keys)
         return sources.intersection(enabledAgents)
     }
 
@@ -314,6 +428,9 @@ final class HandoffModel: ObservableObject {
             paths.append(antigravity.appendingPathComponent("conversation_summaries.db-wal").path)
             paths.append(antigravity.deletingLastPathComponent().appendingPathComponent("config/projects").path)
         }
+        for (agent,url) in configuration.additionalRoots where enabledAgents.contains(agent) {
+            paths.append(agent == "grokbuild" ? url.path : url.deletingLastPathComponent().path)
+        }
         return paths.filter { FileManager.default.fileExists(atPath: $0) }
     }
 
@@ -334,6 +451,10 @@ final class HandoffModel: ObservableObject {
             if let antigravityHome, path.hasPrefix(antigravityHome) { matched.insert("antigravity") }
             if let antigravityProjects, path.hasPrefix(antigravityProjects) { matched.insert("antigravity") }
         }
+        for (agent,url) in configuration.additionalRoots {
+            let root = agent == "grokbuild" ? url.path : url.deletingLastPathComponent().path
+            if changed.contains(where: { $0.hasPrefix(root) }) { matched.insert(agent) }
+        }
         let allowed = enabledAgents
         let chosen = matched.isEmpty ? captureSources : matched.intersection(allowed)
         return chosen
@@ -342,10 +463,10 @@ final class HandoffModel: ObservableObject {
     private func restartCapture() {
         watcher?.stop()
         watcher = nil
-        cadence?.cancel()
-        cadence = nil
         liveCheck?.cancel()
         liveCheck = nil
+        cadence?.cancel()
+        cadence = nil
         guard active, settingsStore.settings.watchAutomatically else { return }
         let paths = watchPaths
         let watcher = SourceWatcher(paths: paths) { [weak self] changed in
@@ -363,14 +484,15 @@ final class HandoffModel: ObservableObject {
                 await self?.refresh()
             }
         }
-        // A tool approval can be waiting for the user. Check the live logs often enough to notice it.
+        // Approval changes may not produce a filesystem event.
         liveCheck = Task { [weak self] in
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(2)) } catch { return }
                 guard let self, !Task.isCancelled else { return }
-                let live = self.sessions.contains { $0.runState == .running || $0.runState == .awaitingApproval }
-                let sources = ["codex", "dsh", "antigravity", "claude"].filter { self.settingsStore.settings.agentEnabled($0) }
-                if live, !sources.isEmpty { await self.refresh(sources: Set(sources)) }
+                guard !self.draining else { continue }
+                let live = self.sessions.filter { !self.missingSources.contains($0.id) && ($0.runState == .running || $0.runState == .awaitingApproval) }
+                let sources = Set(live.map { $0.id.agent }).intersection(self.enabledAgents)
+                if !sources.isEmpty { await self.refresh(sources: sources) }
             }
         }
     }

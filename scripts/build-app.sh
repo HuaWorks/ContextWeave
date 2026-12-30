@@ -9,6 +9,11 @@ feed_url=http://127.0.0.1:8765/appcast.xml
 update_key=pwOAK2xEkG20mV+hUoDC69S+fb5gryk8oEqHg9ZPvgM=
 update_settings='<key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>'
 if [ "${CONTEXTWEAVE_PUBLIC_UPDATES:-0}" = 1 ]; then
+    : "${CONTEXTWEAVE_SIGNING_IDENTITY:?Public updates require a Developer ID signature}"
+    if [ "$CONTEXTWEAVE_SIGNING_IDENTITY" = "-" ]; then
+        echo "Ad-hoc signatures cannot be used for public updates" >&2
+        exit 1
+    fi
     feed_url=https://github.com/HuaWorks/ContextWeave/releases/latest/download/appcast.xml
     update_key=Dkwkh5HfO34aRNe4yfamfA9F2WzK1joV3WT5eomzUic=
     update_settings='<key>SURequireSignedFeed</key><true/>
@@ -81,7 +86,11 @@ if [ -n "${CONTEXTWEAVE_SIGNING_IDENTITY:-}" ]; then
     done
     sign "$sparkle"
     sign "$app_dir"
-    codesign --verify --deep --strict "$app_dir"
+    if [ "${CONTEXTWEAVE_PUBLIC_UPDATES:-0}" = 1 ]; then
+        ./scripts/verify-keychain-identity.sh "$app_dir"
+    else
+        codesign --verify --deep --strict "$app_dir"
+    fi
 else
     codesign --force --sign - "$app_dir"
 fi

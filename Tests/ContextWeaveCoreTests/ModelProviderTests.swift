@@ -2,6 +2,15 @@ import XCTest
 @testable import ContextWeaveCore
 
 final class ModelProviderTests: XCTestCase {
+    func testEndpointKeychainScopeAndStableAccount() throws {
+        let endpoint = ModelProviderEndpoint(format: .anthropic, baseURL: "https://example.invalid")
+        XCTAssertEqual(endpoint.credentialID(providerID: "p1"), "endpoint-790439339f89d46204b168963177758ef83a38029539fb53be2c392461fe3ee1")
+        let provider = ModelProvider(id: "p1", endpoints: [endpoint])
+        let other = ModelProviderEndpoint(format: .openAIChat, baseURL: endpoint.baseURL)
+        XCTAssertFalse(try ModelProviderKeychain.contains(provider: provider, endpoint: other))
+        XCTAssertNil(try ModelProviderKeychain.load(provider: provider, endpoint: other, interactive: false))
+    }
+
     func testModelProviderCodableRoundTripAndDefaultModel() throws {
         let provider = ModelProvider(
             id: "p1",
@@ -19,66 +28,6 @@ final class ModelProviderTests: XCTestCase {
         XCTAssertEqual(decoded, provider)
         XCTAssertEqual(decoded.defaultModel, "deepseek-chat")
         XCTAssertNil(ModelProvider().defaultModel)
-    }
-
-    func testClaudeProviderMappingSetsAndRestoresModel() throws {
-        let original = Data(#"{"hooks":{"a":1},"env":{"ANTHROPIC_API_KEY":"old"}}"#.utf8)
-        let updated = try ClaudeProviderSettings.applying(
-            original,
-            kind: .custom,
-            baseURL: "https://api.example.com/anthropic",
-            apiKey: "secret",
-            model: "kimi-k2",
-            previousModel: nil
-        )
-        let env = ((try JSONSerialization.jsonObject(with: updated)) as? [String: Any])?["env"] as? [String: String]
-        XCTAssertEqual(env?["ANTHROPIC_MODEL"], "kimi-k2")
-        XCTAssertEqual(env?["ANTHROPIC_BASE_URL"], "https://api.example.com/anthropic")
-
-        // Switching back to the official login removes the model we wrote.
-        let builtin = try ClaudeProviderSettings.applying(updated, kind: .builtin, baseURL: "", apiKey: "", model: nil, previousModel: "kimi-k2")
-        let builtinEnv = ((try JSONSerialization.jsonObject(with: builtin)) as? [String: Any])?["env"] as? [String: String]
-        XCTAssertNil(builtinEnv?["ANTHROPIC_MODEL"])
-        XCTAssertNil(builtinEnv?["ANTHROPIC_BASE_URL"])
-
-        // A user-edited model that no longer matches what we wrote is kept.
-        let custom = Data(#"{"env":{"ANTHROPIC_MODEL":"mine"}}"#.utf8)
-        let untouched = try ClaudeProviderSettings.applying(custom, kind: .builtin, baseURL: "", apiKey: "", model: nil, previousModel: "kimi-k2")
-        let untouchedEnv = ((try JSONSerialization.jsonObject(with: untouched)) as? [String: Any])?["env"] as? [String: String]
-        XCTAssertEqual(untouchedEnv?["ANTHROPIC_MODEL"], "mine")
-    }
-
-    func testCodexProviderMappingWritesAndRestoresModel() throws {
-        let original = """
-        model = "gpt-6.1-sol"
-        model_provider = "openai"
-
-        [projects."/tmp"]
-        trust_level = "trusted"
-        """
-        let routed = try AgentLiveConfig.codex(
-            original,
-            kind: .custom,
-            baseURL: "https://api.example.com/v1",
-            apiKey: "secret",
-            model: "deepseek-chat",
-            previousModel: nil
-        )
-        XCTAssertTrue(routed.hasPrefix("model = \"deepseek-chat\"\n"))
-        XCTAssertTrue(routed.contains("model_provider = \"custom\""))
-        XCTAssertTrue(routed.contains("trust_level = \"trusted\""))
-
-        let restored = try AgentLiveConfig.codex(routed, kind: .builtin, baseURL: "", apiKey: "", model: nil, previousModel: "deepseek-chat")
-        XCTAssertFalse(restored.contains("model = "))
-        XCTAssertFalse(restored.contains("model_provider"))
-        XCTAssertFalse(restored.contains("model_providers.custom"))
-        XCTAssertTrue(restored.contains("trust_level = \"trusted\""))
-
-        // Switching to a provider without a mapping drops our previous model but
-        // keeps a model the user set themselves.
-        let userModel = "model = \"mine\"\nmodel_provider = \"custom\"\n"
-        let kept = try AgentLiveConfig.codex(userModel, kind: .builtin, baseURL: "", apiKey: "", model: nil, previousModel: "deepseek-chat")
-        XCTAssertTrue(kept.contains("model = \"mine\""))
     }
 
     func testSettingsStoresModelProvidersAndSelections() throws {
@@ -104,48 +53,34 @@ final class ModelProviderTests: XCTestCase {
         XCTAssertEqual(legacySettings.agentProviderSelections, [:])
     }
 
-    func testOpenAIFormatsDriveCodexWireAPI() throws {
-        let chat = try AgentLiveConfig.codex(
-            "",
-            kind: .custom,
-            baseURL: "https://api.example.com/v1",
-            apiKey: "secret",
-            format: .openAIChat
-        )
-        XCTAssertTrue(chat.contains("wire_api = \"chat\""))
-        let responses = try AgentLiveConfig.codex(
-            "",
-            kind: .custom,
-            baseURL: "https://api.example.com/v1",
-            apiKey: "secret",
-            format: .openAIResponses
-        )
-        XCTAssertTrue(responses.contains("wire_api = \"responses\""))
-        // Without an explicit format the legacy URL heuristic still applies.
-        let legacy = try AgentLiveConfig.codex(
-            "",
-            kind: .custom,
-            baseURL: "https://api.openai.com/v1",
-            apiKey: "secret"
-        )
-        XCTAssertTrue(legacy.contains("wire_api = \"responses\""))
-        // Chat Completions keeps its stored raw value; Responses is distinct.
+    func testModelProviderFormatRawValues() {
         XCTAssertEqual(ModelProviderFormat.openAIChat.rawValue, "openai")
         XCTAssertEqual(ModelProviderFormat.openAIResponses.rawValue, "openai-responses")
         XCTAssertEqual(ModelProviderFormat.geminiNative.rawValue, "gemini")
         XCTAssertEqual(Set(ModelProviderFormat.allCases), [.anthropic, .openAIChat, .openAIResponses, .geminiNative])
     }
 
-    func testGeminiNativeDrivesAntigravityWireProtocol() throws {
-        let genai = try AgentLiveConfig.antigravity(nil, kind: .custom, baseURL: "https://api.example.com", apiKey: "secret", format: .geminiNative)
-        let genaiGateway = ((try JSONSerialization.jsonObject(with: genai)) as? [String: Any])?["gateway"] as? [String: Any]
-        XCTAssertEqual(genaiGateway?["wireProtocol"] as? String, "genai")
-        XCTAssertEqual(genaiGateway?["customHeaders"] as? [String: String], ["x-goog-api-key": "secret"])
+    func testLiveConfigFormatCompatibility() {
+        XCTAssertTrue(AgentLiveConfig.supportsFormat(.anthropic, for: "claude"))
+        XCTAssertFalse(AgentLiveConfig.supportsFormat(.openAIChat, for: "claude"))
 
-        let chat = try AgentLiveConfig.antigravity(nil, kind: .custom, baseURL: "https://api.example.com", apiKey: "secret", format: .openAIChat)
-        let chatGateway = ((try JSONSerialization.jsonObject(with: chat)) as? [String: Any])?["gateway"] as? [String: Any]
-        XCTAssertEqual(chatGateway?["wireProtocol"] as? String, "openai")
-        XCTAssertNil(chatGateway?["customHeaders"])
+        // Codex 0.177+ only accepts wire_api = "responses".
+        XCTAssertFalse(AgentLiveConfig.supportsFormat(.openAIChat, for: "codex"))
+        XCTAssertTrue(AgentLiveConfig.supportsFormat(.openAIResponses, for: "codex"))
+        XCTAssertFalse(AgentLiveConfig.supportsFormat(.anthropic, for: "codex"))
+
+        XCTAssertTrue(AgentLiveConfig.supportsFormat(.geminiNative, for: "gemini"))
+        XCTAssertFalse(AgentLiveConfig.supportsFormat(.openAIChat, for: "gemini"))
+
+        XCTAssertTrue(AgentLiveConfig.supportsFormat(.openAIChat, for: "antigravity"))
+        XCTAssertTrue(AgentLiveConfig.supportsFormat(.geminiNative, for: "antigravity"))
+        XCTAssertFalse(AgentLiveConfig.supportsFormat(.anthropic, for: "antigravity"))
+        XCTAssertFalse(AgentLiveConfig.supportsFormat(.openAIResponses, for: "antigravity"))
+
+        XCTAssertTrue(AgentLiveConfig.supportsFormat(.anthropic, for: "dsh"))
+        XCTAssertTrue(AgentLiveConfig.supportsFormat(.openAIResponses, for: "dsh"))
+        XCTAssertTrue(AgentLiveConfig.supportsFormat(.geminiNative, for: "openclaw"))
+        XCTAssertTrue(AgentLiveConfig.supportsFormat(.anthropic, for: "opencode"))
     }
 
     func testModelListEndpointAndParsing() throws {
@@ -155,6 +90,9 @@ final class ModelProviderTests: XCTestCase {
         XCTAssertEqual(ModelProviderModelList.endpoint(baseURL: "https://generativelanguage.googleapis.com", format: .geminiNative)?.absoluteString, "https://generativelanguage.googleapis.com/v1beta/models")
         XCTAssertEqual(ModelProviderModelList.endpoint(baseURL: "https://generativelanguage.googleapis.com/v1beta", format: .geminiNative)?.absoluteString, "https://generativelanguage.googleapis.com/v1beta/models")
         XCTAssertNil(ModelProviderModelList.endpoint(baseURL: "  ", format: .anthropic))
+        XCTAssertEqual(ModelProviderModelList.endpoint(baseURL: "https://generativelanguage.googleapis.com/v1beta/openai", format: .openAIChat)?.absoluteString, "https://generativelanguage.googleapis.com/v1beta/openai/models")
+        XCTAssertEqual(ModelProviderModelList.endpoint(baseURL: "https://open.bigmodel.cn/api/paas/v4", format: .openAIChat)?.absoluteString, "https://open.bigmodel.cn/api/paas/v4/models")
+        XCTAssertEqual(ModelProviderModelList.endpoint(baseURL: "https://api.kimi.com/coding/v1", format: .openAIResponses)?.absoluteString, "https://api.kimi.com/coding/v1/models")
 
         let openai = Data(#"{"object":"list","data":[{"id":"deepseek-chat"},{"id":"deepseek-reasoner"},{"id":"deepseek-chat"}]}"#.utf8)
         XCTAssertEqual(ModelProviderModelList.models(from: openai), ["deepseek-chat", "deepseek-reasoner"])
@@ -183,5 +121,119 @@ final class ModelProviderTests: XCTestCase {
         let decodedLegacy = try JSONDecoder().decode(ModelProvider.self, from: legacy)
         XCTAssertEqual(decodedLegacy.kind, .custom)
         XCTAssertNil(decodedLegacy.officialAgent)
+    }
+
+    func testMultiEndpointProviderRoundTripAndLegacyMigration() throws {
+        let provider = ModelProvider(
+            id: "p1",
+            name: "DeepSeek",
+            endpoints: [
+                ModelProviderEndpoint(format: .anthropic, baseURL: "https://api.deepseek.com/anthropic"),
+                ModelProviderEndpoint(format: .openAIResponses, baseURL: "https://api.deepseek.com/v1"),
+                ModelProviderEndpoint(format: .openAIChat, baseURL: "https://api.deepseek.com/v1")
+            ],
+            modelMappings: [
+                ModelMapping(from: "gpt-5", to: "deepseek-chat"),
+                ModelMapping(from: "claude-sonnet-4", to: "deepseek-chat"),
+                ModelMapping(from: "gpt-5-mini", to: "deepseek-reasoner")
+            ]
+        )
+        let data = try JSONEncoder().encode(provider)
+        let decoded = try JSONDecoder().decode(ModelProvider.self, from: data)
+        XCTAssertEqual(decoded, provider)
+        XCTAssertEqual(decoded.endpoints.map(\.format), [.anthropic, .openAIResponses, .openAIChat])
+        XCTAssertEqual(decoded.modelTargets, ["deepseek-chat", "deepseek-reasoner"])
+        XCTAssertEqual(decoded.defaultModel, "deepseek-chat")
+        XCTAssertEqual(decoded.compatibleFormats(for: "claude"), [.anthropic])
+        XCTAssertEqual(decoded.compatibleFormats(for: "codex"), [.openAIResponses])
+        XCTAssertEqual(decoded.compatibleFormats(for: "antigravity"), [.openAIChat])
+        XCTAssertEqual(decoded.compatibleFormats(for: "dsh"), [.anthropic, .openAIResponses, .openAIChat])
+        XCTAssertTrue(decoded.isCompatible(with: "claude"))
+        XCTAssertTrue(decoded.isCompatible(with: "codex"))
+
+        let selection = AgentModelSelection(providerID: "p1", format: .openAIChat, model: "deepseek-reasoner")
+        XCTAssertEqual(decoded.resolvedModel(for: selection), "deepseek-reasoner")
+        XCTAssertEqual(
+            decoded.resolvedModel(for: AgentModelSelection(providerID: "p1", format: .openAIChat, model: "gone")),
+            "deepseek-chat"
+        )
+
+        // Settings files from before multi-endpoint profiles decode as one endpoint.
+        let legacy = Data(#"{"id":"p1","name":"DeepSeek","baseURL":"https://api.deepseek.com/v1","format":"openai","modelMappings":[]}"#.utf8)
+        let legacyDecoded = try JSONDecoder().decode(ModelProvider.self, from: legacy)
+        XCTAssertEqual(legacyDecoded.endpoints, [ModelProviderEndpoint(format: .openAIChat, baseURL: "https://api.deepseek.com/v1")])
+    }
+
+    func testAgentSelectionMigrationAndLegacySettingsDecode() throws {
+        let provider = ModelProvider(
+            id: "p1",
+            name: "Multi",
+            endpoints: [
+                ModelProviderEndpoint(format: .anthropic, baseURL: "https://api.example.com/anthropic"),
+                ModelProviderEndpoint(format: .openAIResponses, baseURL: "https://api.example.com/v1"),
+                ModelProviderEndpoint(format: .openAIChat, baseURL: "https://api.example.com/v1")
+            ],
+            modelMappings: [ModelMapping(from: "gpt-5", to: "multi-chat")]
+        )
+
+        var settings = AppSettings(modelProviders: [provider])
+        settings.setAgentSelection(AgentModelSelection(providerID: "p1", format: .anthropic, model: "multi-chat"), for: "claude")
+        XCTAssertEqual(settings.agentProviderSelections["claude"], "p1")
+        XCTAssertEqual(settings.agentModelSelections["claude"]?.format, .anthropic)
+        XCTAssertEqual(settings.agentSelections(usingProviderID: "p1").keys.sorted(), ["claude"])
+
+        let data = try JSONEncoder().encode(settings)
+        let decoded = try JSONDecoder().decode(AppSettings.self, from: data)
+        XCTAssertEqual(decoded.agentModelSelections, settings.agentModelSelections)
+        XCTAssertEqual(decoded.agentProviderSelections, ["claude": "p1"])
+
+        // Old files only have agentProviderSelections; migration picks a
+        // compatible endpoint per agent and stores the default model.
+        let legacy = Data(#"""
+        {
+            "modelProviders":[{"id":"p1","name":"Multi","endpoints":[
+                {"format":"anthropic","baseURL":"https://api.example.com/anthropic"},
+                {"format":"openai-responses","baseURL":"https://api.example.com/v1"},
+                {"format":"openai","baseURL":"https://api.example.com/v1"}
+            ],"modelMappings":[{"from":"gpt-5","to":"multi-chat"}]}],
+            "agentProviderSelections":{"claude":"p1","codex":"p1"}
+        }
+        """#.utf8)
+        var migrated = try JSONDecoder().decode(AppSettings.self, from: legacy)
+        XCTAssertEqual(migrated.agentModelSelections["claude"]?.format, .anthropic)
+        XCTAssertEqual(migrated.agentModelSelections["codex"]?.format, .openAIResponses)
+        XCTAssertEqual(migrated.agentModelSelections["codex"]?.model, "multi-chat")
+        XCTAssertEqual(migrated.agentProviderSelections, ["claude": "p1", "codex": "p1"])
+        XCTAssertEqual(migrated.agentSelection(for: "claude")?.providerID, "p1")
+
+        migrated.setAgentSelection(nil, for: "codex")
+        XCTAssertNil(migrated.agentProviderSelections["codex"])
+        XCTAssertNil(migrated.agentModelSelections["codex"])
+    }
+
+    func testProviderPresetsAreWellFormed() throws {
+        let presets = ModelProviderPresets.all
+        XCTAssertGreaterThanOrEqual(presets.count, 12)
+        XCTAssertEqual(Set(presets.map(\.id)).count, presets.count)
+        XCTAssertEqual(Set(presets.map(\.name)).count, presets.count)
+        for preset in presets {
+            XCTAssertFalse(preset.name.isEmpty)
+            let formats = preset.endpoints.map(\.format)
+            XCTAssertEqual(Set(formats).count, formats.count, "\(preset.id) has duplicate formats")
+            for endpoint in preset.endpoints {
+                let components = URLComponents(string: endpoint.baseURL)
+                XCTAssertTrue(["http", "https"].contains(components?.scheme ?? ""), "\(preset.id) has an invalid endpoint")
+                XCTAssertNotNil(components?.host)
+            }
+            XCTAssertEqual(Set(preset.modelMappings.compactMap { $0.trimmedTo.isEmpty ? nil : $0.trimmedTo }).count,
+                           preset.modelMappings.filter { !$0.trimmedTo.isEmpty }.count,
+                           "\(preset.id) has duplicate model targets")
+        }
+        let deepseek = try XCTUnwrap(ModelProviderPresets.preset(id: "deepseek"))
+        XCTAssertEqual(Set(deepseek.endpoints.map(\.format)), [.anthropic, .openAIChat, .openAIResponses])
+        XCTAssertEqual(deepseek.modelMappings.first?.to, "deepseek-flash")
+        XCTAssertEqual(ModelProviderPresets.preset(id: "ollama")?.suggestedKey, "ollama")
+        let google = try XCTUnwrap(ModelProviderPresets.preset(id: "google"))
+        XCTAssertEqual(Set(google.endpoints.map(\.format)), [.geminiNative, .openAIChat])
     }
 }

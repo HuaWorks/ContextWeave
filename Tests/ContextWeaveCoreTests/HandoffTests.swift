@@ -30,7 +30,7 @@ final class HandoffTests: XCTestCase {
         XCTAssertEqual(result.imported, 2); XCTAssertTrue(result.errors.isEmpty)
     }
 
-    func testRemovedCodexSessionIsHiddenAndRestored() async throws {
+    func testRemovedCodexLogKeepsHistoryAndManualArchiveSurvivesScan() async throws {
         let root = try directory(), logs = root.appendingPathComponent("codex")
         try FileManager.default.createDirectory(at: logs, withIntermediateDirectories: true)
         let file = logs.appendingPathComponent("rollout-test.jsonl")
@@ -40,14 +40,20 @@ final class HandoffTests: XCTestCase {
         let listed = try await service.sessions(); XCTAssertEqual(listed.count, 1)
 
         try FileManager.default.removeItem(at: file)
-        let removed = await service.scan(); XCTAssertEqual(removed.archived, 1)
-        let hidden = try await service.sessions(); XCTAssertTrue(hidden.isEmpty)
-        let archivedRows = try await service.displayArchivedSessions(); XCTAssertEqual(archivedRows.count, 1)
-        XCTAssertNotNil(archivedRows.first?.archivedAt)
+        let removed = await service.scan(); XCTAssertEqual(removed.archived, 0)
         let id = try SessionID(agent: "codex", externalID: "same-id")
-        let archivedSession = try await service.session(id); XCTAssertNotNil(archivedSession)
-
+        let missing = try await service.missingSources()
+        XCTAssertTrue(missing.contains(id))
+        let visible = try await service.sessions()
+        XCTAssertEqual(visible.map(\.id), [id])
+        try await service.setArchive(id, archived: true)
         try codex().write(to: file, atomically: true, encoding: .utf8)
+        _ = await service.scan()
+        let archivedRows = try await service.displayArchivedSessions()
+        XCTAssertEqual(archivedRows.map(\.id), [id])
+        XCTAssertNotNil(archivedRows.first?.archivedAt)
+        let archivedSession = try await service.session(id); XCTAssertNotNil(archivedSession)
+        try await service.setArchive(id, archived: false)
         _ = await service.scan()
         let restored = try await service.sessions(); XCTAssertEqual(restored.count, 1)
         let restoredArchived = try await service.displayArchivedSessions(); XCTAssertTrue(restoredArchived.isEmpty)
@@ -105,8 +111,8 @@ final class HandoffTests: XCTestCase {
         let restored = try await service.sessions(); XCTAssertEqual(restored.count, 1)
 
         try FileManager.default.removeItem(at: sessionDirectory)
-        let deleted = await service.scan(); XCTAssertEqual(deleted.archived, 1)
-        let afterDelete = try await service.sessions(); XCTAssertTrue(afterDelete.isEmpty)
+        let deleted = await service.scan(); XCTAssertEqual(deleted.archived, 0)
+        let afterDelete = try await service.sessions(); XCTAssertEqual(afterDelete.count, 1)
     }
 
     func testDisplayPagesReturnOrderedRedactedHistory() async throws {

@@ -59,6 +59,12 @@ ContextWeave gives your agents a **shared, local project memory** — without up
 | **Cursor** | Local composer database under the Cursor user data directory | Local composer chats; background-agent chats are remote |
 | **DeepSeek Harness** | Local sessions under `~/.dsh/sessions` | Handles Zstandard-compressed generations and DSH archive state |
 | **Antigravity** | Local transcript logs and conversation summaries | Read-only local capture |
+| **OpenCode, MiMo Code, ZCode** | Local SQLite sessions, messages and text parts | Read-only incremental capture by session |
+| **Grok CLI** | Local ACP updates and usage records | Skips internal thoughts and nested sessions |
+
+Choose **Continue conversation** to send an exact-session MCP request or pass the same automatically selected context to a target CLI directly. Review the preview before starting. Terminal arguments can be visible to local processes. An agent may take actions or incur charges.
+
+**Token usage** groups recorded counts by project, agent, date and model. Expand a model to inspect conversations. Missing usage fields are never estimated from character counts. Manual archive and restore affect the local list only. A missing log preserves its local history.
 
 Each integration is isolated behind its own adapter. New agents are welcome — see [contributing](CONTRIBUTING.md).
 
@@ -103,7 +109,11 @@ In signed releases from 0.1.4 onward, use Check for Updates or enable automatic 
 2. Check its MCP status. Turn **Show** on to register ContextWeave. If the switch is already on but the registration is missing, turn it off and back on.
 3. Restart the agent or reload MCP and start a new session.
 
-For supported agents, turning Show off stops capture, hides existing sessions and removes the managed registration. Stored conversations remain on disk. Provider settings are separate. Saving a provider can write credentials into the agent’s own configuration. Keep these files and their backups private.
+Turning Show off stops capture and hides existing sessions. Manage the helper registration in the MCP matrix. Stored conversations remain on disk. Provider settings are separate and never modify an agent’s own configuration; provider keys are stored in the macOS Keychain.
+
+Direct questions share the question and selected context with the chosen agent and model service. Keys are scoped to each provider, protocol and endpoint. Only loopback addresses may use HTTP. Enter a key again after changing the address or protocol.
+
+Saving and removing providers includes Keychain cleanup. On failure ContextWeave attempts to restore affected entries. If recovery is incomplete, check the keys before retrying. Keys from earlier development builds must be entered again.
 
 ### Hand off in one prompt
 
