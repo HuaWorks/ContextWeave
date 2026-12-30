@@ -19,7 +19,11 @@ The app is a normal macOS application. Capture and MCP handoff do not require a 
 2. Check its MCP status. Turn **Show** on to register ContextWeave. If the switch is already on but the registration is missing, turn it off and back on.
 3. Restart the agent or reload MCP and start a new session.
 
-For supported agents, turning Show off stops capture, hides existing sessions and removes the managed registration. Stored conversations remain on disk. Provider settings are separate. Saving a provider can write credentials into the agent’s own configuration. Keep these files and their backups private.
+Turning Show off stops capture and hides existing sessions. Manage registrations in the MCP matrix. Stored conversations remain on disk. Provider settings are separate and never modify an agent’s own configuration; provider keys are stored in the macOS Keychain.
+
+Direct questions share the question and selected context with the chosen agent and model service. Keys are scoped to each provider, protocol and endpoint. Only loopback addresses may use HTTP. Enter a key again after changing the address or protocol.
+
+The app caches successful provider key reads and writes in memory for five minutes. Replacing or deleting a key through the app immediately updates the cache. Locking the screen, sleeping, switching users or quitting clears it. If a background quota check needs Keychain approval, refresh manually. Switching between ad-hoc builds and signed releases may require authorization again.
 
 Supported agents: Codex, Claude Code, Cursor, DeepSeek Harness, and Antigravity.
 
@@ -81,9 +85,13 @@ Then switch agents and call `memory_get_context` again. The next note and the pr
 
 The full reference, privacy model, and limits are in [handoff.md](handoff.md).
 
+## Continue from the session page
+
+Select a conversation and choose **Continue conversation**. Pick an installed CLI. **MCP** sends an exact-session lookup request. Enable ContextWeave for the destination in the MCP matrix first. **Direct** sends the automatically selected history without requiring MCP. Review the target executable and payload before confirming. Terminal starts a new session or a single headless task, depending on the CLI. The prompt is a command argument and may be visible to other processes. Agents can take actions and incur charges.
+
 ## Archived sessions and notifications
 
-- Conversations archived or deleted in the original agent are hidden from **Sessions** and appear in the separate **Archive** tab. Restoring them in the agent brings them back.
+- Right-click any session to archive it. Use Restore on its Archive card to return it to Sessions. Manual changes stay local. Confirmed source archive flags are respected, while a missing log alone keeps its session available.
 - Completion and approval notifications can be turned off in **Settings → Notifications**. Turning them off also clears pending and delivered ContextWeave notifications.
 - Notifications use macOS Notification Center; system-level permission is managed in System Settings.
 

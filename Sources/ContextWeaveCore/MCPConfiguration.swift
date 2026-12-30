@@ -56,11 +56,19 @@ public struct MCPServerDefinition: Equatable, Sendable, Identifiable {
 
 extension AgentIntegration {
     /// Read every MCP server definition from one agent's local configuration.
-    /// `contextweave` is included here; the matrix UI filters its own managed entry.
+    /// `contextweave` is included here; the matrix shows it as a regular row and
+    /// toggles it through the managed registration written by `configure`.
     public static func mcpDefinitions(agent: String, configURL: URL) -> [MCPServerDefinition] {
         guard let text = try? String(contentsOf: configURL, encoding: .utf8) else { return [] }
         switch agent {
-        case "codex":
+        case "opencode", "zcode", "mimo":
+            guard let root = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String:Any],
+                  let servers = try? agentServers(root, agent: agent),
+                  let entry = servers.entries["contextweave"] as? [String:Any],
+                  entry["enabled"] as? Bool != false,
+                  let command = (entry["command"] as? [String])?.first ?? entry["command"] as? String else { return [] }
+            return [MCPServerDefinition(name: "contextweave", config: MCPServerConfig(command: command))]
+        case "codex", "grokbuild":
             return mcpCodexDefinitions(text)
         case "dsh":
             return mcpDSHDefinitions(text)
@@ -79,12 +87,12 @@ extension AgentIntegration {
         enabled: Bool
     ) throws -> [String] {
         guard !name.isEmpty, name != "contextweave" else {
-            throw CaptureError.invalid("Manage the ContextWeave MCP server from Agent Access")
+            throw CaptureError.invalid("Manage the ContextWeave MCP server from the MCP matrix")
         }
         switch agent {
         case "cursor", "antigravity", "claude":
             return try mcpSetJSON(definition, name: name, agent: agent, url: configURL, enabled: enabled)
-        case "codex":
+        case "codex", "grokbuild":
             return try mcpSetCodex(definition, name: name, url: configURL, enabled: enabled)
         case "dsh":
             return try mcpSetDSH(definition, name: name, url: configURL, enabled: enabled)
@@ -507,7 +515,7 @@ private extension AgentIntegration {
         for line in block[(start + 1)...] {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             if trimmed.isEmpty { continue }
-            if line.prefix { $0 == " " }.count <= baseIndent { break }
+            if line.prefix(while: { $0 == " " }).count <= baseIndent { break }
             guard let colon = trimmed.firstIndex(of: ":") else { continue }
             let field = mcpYAMLUnquote(String(trimmed[..<colon]))
             let value = mcpYAMLUnquote(String(trimmed[trimmed.index(after: colon)...]))

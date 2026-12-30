@@ -45,7 +45,7 @@ final class AccountQuotaTests: XCTestCase {
         XCTAssertEqual(quota.lines[1].kind, .weekly)
         XCTAssertEqual(quota.lines[2].kind, .credits)
         XCTAssertEqual(quota.lines[2].amount, "123")
-        XCTAssertEqual(quota.lines[2].unit, "credits")
+        XCTAssertEqual(quota.lines[2].unit, "Credits")
     }
 
     func testBalanceParsers() throws {
@@ -106,80 +106,6 @@ final class AccountQuotaTests: XCTestCase {
         }
     }
 
-    func testProviderSecretsAreScopedAndFilesArePrivate() throws {
-        let first = AgentProviderKeychain.account(agent: "codex", kind: .custom, endpoint: "https://first.example")
-        XCTAssertNotEqual(first, AgentProviderKeychain.account(agent: "codex", kind: .custom, endpoint: "https://second.example"))
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let file = root.appendingPathComponent("config")
-        for value in ["initial", "replacement"] {
-            try AgentLiveConfig.writePrivate(Data(value.utf8), to: file)
-            XCTAssertEqual(try Data(contentsOf: file), Data(value.utf8))
-            XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions] as? Int, 0o600)
-        }
-    }
-
-    func testMalformedProviderFilesAreNotReplaced() {
-        XCTAssertThrowsError(try AgentLiveConfig.geminiSettings(Data(#"{"security":"bad"}"#.utf8), kind: .builtin))
-        XCTAssertThrowsError(try AgentLiveConfig.antigravity(Data("{".utf8), kind: .builtin, baseURL: "", apiKey: ""))
-        XCTAssertThrowsError(try ClaudeProviderSettings.applying(Data("[]".utf8), kind: .builtin, baseURL: "", apiKey: ""))
-    }
-
-    func testCodexProviderSelectorStaysAboveProjectTables() throws {
-        let table = "[profiles.local]\nmodel_provider = \"local\"\n"
-        let result = try AgentLiveConfig.codex(table, kind: .custom, baseURL: "https://example.org", apiKey: "fixture")
-        XCTAssertTrue(result.hasPrefix("model_provider = \"custom\"\n" + table))
-    }
-
-    func testLiveConfigWritesOnlyProviderFields() throws {
-        let codex = """
-        model = "gpt-6.1-sol"
-        model_provider = "openai"
-
-        [projects."/tmp"]
-        trust_level = "trusted"
-        """
-        let routed = try AgentLiveConfig.codex(codex, kind: .deepseek, baseURL: "https://api.example.com/v1", apiKey: "secret")
-        XCTAssertTrue(routed.contains("model = \"gpt-6.1-sol\""))
-        XCTAssertTrue(routed.contains("trust_level = \"trusted\""))
-        XCTAssertTrue(routed.contains("model_provider = \"custom\""))
-        XCTAssertTrue(routed.contains("experimental_bearer_token = \"secret\""))
-        XCTAssertFalse(routed.contains("model_provider = \"openai\""))
-        let restored = try AgentLiveConfig.codex(routed, kind: .builtin, baseURL: "", apiKey: "")
-        XCTAssertFalse(restored.contains("model_providers.custom"))
-        XCTAssertFalse(restored.contains("model_provider"))
-        XCTAssertTrue(restored.contains("trust_level = \"trusted\""))
-
-        let env = try AgentLiveConfig.geminiEnv("# mine\nDEBUG=1\nGEMINI_API_KEY=old\n", kind: .openrouter, baseURL: "https://openrouter.ai/api/v1", apiKey: "secret")
-        XCTAssertTrue(env.contains("# mine"))
-        XCTAssertTrue(env.contains("DEBUG=1"))
-        XCTAssertTrue(env.contains("GEMINI_API_KEY=secret"))
-        XCTAssertFalse(env.contains("GEMINI_API_KEY=old"))
-
-        let agy = try AgentLiveConfig.antigravity(Data("{\"mcpServers\":{}}".utf8), kind: .deepseek, baseURL: "https://api.example.com/v1", apiKey: "secret")
-        let root = try JSONSerialization.jsonObject(with: agy) as? [String: Any]
-        XCTAssertNotNil(root?["mcpServers"])
-        let gateway = root?["gateway"] as? [String: Any]
-        XCTAssertEqual(gateway?["url"] as? String, "https://api.example.com")
-        XCTAssertEqual(gateway?["wireProtocol"] as? String, "openai")
-    }
-
-    func testClaudeProviderSettingsReplacesOnlyManagedEnvKeys() throws {
-        let original = #"{"hooks":{"a":1},"env":{"ANTHROPIC_MODEL":"keep","ANTHROPIC_API_KEY":"old"}}"#.data(using: .utf8)!
-        let updated = try ClaudeProviderSettings.applying(original, kind: .deepseek, baseURL: "https://api.example.com/anthropic", apiKey: "secret")
-        let root = try JSONSerialization.jsonObject(with: updated) as? [String: Any]
-        let env = root?["env"] as? [String: String]
-        XCTAssertEqual(env?["ANTHROPIC_MODEL"], "keep")
-        XCTAssertEqual(env?["ANTHROPIC_BASE_URL"], "https://api.example.com/anthropic")
-        XCTAssertEqual(env?["ANTHROPIC_AUTH_TOKEN"], "secret")
-        XCTAssertNil(env?["ANTHROPIC_API_KEY"])
-        XCTAssertEqual(root?["hooks"] as? [String: Int], ["a": 1])
-
-        let cleared = try ClaudeProviderSettings.applying(updated, kind: .builtin, baseURL: "", apiKey: "")
-        let clearedEnv = (try JSONSerialization.jsonObject(with: cleared) as? [String: Any])?["env"] as? [String: String]
-        XCTAssertEqual(clearedEnv, ["ANTHROPIC_MODEL": "keep"])
-    }
-
     func testOfficialQuotaParsers() throws {
         let gemini = try AccountQuotaParser.geminiQuota(
             load: Data(#"{"currentTier":{"name":"Gemini Code Assist"}}"#.utf8),
@@ -205,7 +131,43 @@ final class AccountQuotaTests: XCTestCase {
         XCTAssertEqual(BalanceService.detect(baseURL: "https://api.deepseek.com/anthropic"), .deepseek)
         XCTAssertNil(BalanceService.detect(baseURL: "https://relay.example.com/api.deepseek.com/v1"))
         XCTAssertEqual(BalanceService.detect(baseURL: "https://api.siliconflow.cn/v1"), .siliconFlow(china: true))
-        XCTAssertNil(BalanceService.detect(baseURL: "https://token-plan-cn.xiaomimimo.com/anthropic"))
+        XCTAssertEqual(
+            BalanceService.detect(baseURL: "https://token-plan-cn.xiaomimimo.com/anthropic"),
+            .mimoTokenPlan(host: "token-plan-cn.xiaomimimo.com")
+        )
+        XCTAssertEqual(
+            BalanceService.detect(baseURL: "https://token-plan-sgp.xiaomimimo.com/v1"),
+            .mimoTokenPlan(host: "token-plan-sgp.xiaomimimo.com")
+        )
+        XCTAssertEqual(
+            BalanceService.detect(baseURL: "https://token-plan-ams.xiaomimimo.com/v1"),
+            .mimoTokenPlan(host: "token-plan-ams.xiaomimimo.com")
+        )
+        XCTAssertNil(BalanceService.detect(baseURL: "https://relay.example.com/token-plan-cn.xiaomimimo.com/v1"))
+
+        let tokenPlan = try AccountQuotaParser.mimoTokenPlan(Data(#"""
+        {
+          "object": "token_plan",
+          "plan_code": "pro",
+          "period": {"start_at": "2026-09-21 23:59:59", "end_at": "2027-09-21 23:59:59"},
+          "quota": {"total_credits": 10000000, "used_credits": 1500000, "remaining_credits": 8500000},
+          "auto_renew": false
+        }
+        """#.utf8))
+        XCTAssertEqual(tokenPlan.plan, "pro")
+        XCTAssertEqual(tokenPlan.lines.count, 1)
+        XCTAssertEqual(tokenPlan.lines[0].kind, .credits)
+        XCTAssertEqual(tokenPlan.lines[0].amount, "8,500,000")
+        XCTAssertEqual(tokenPlan.lines[0].unit, "Credits")
+        XCTAssertEqual(tokenPlan.lines[0].remainingPercent ?? 0, 85, accuracy: 0.01)
+        XCTAssertEqual(tokenPlan.lines[0].resetsAt, ISO8601DateFormatter().date(from: "2027-09-21T23:59:59Z"))
+        XCTAssertThrowsError(try AccountQuotaParser.mimoTokenPlan(Data(#"{"object":"token_plan"}"#.utf8)))
+
+        let balance = try AccountQuotaParser.mimoBalance(Data(#"""
+        {"object":"balance","balance_infos":[{"currency":"CNY","total_available":"12.30","frozen_balance":"0.30"}]}
+        """#.utf8))
+        XCTAssertEqual(balance.lines[0].amount, "12.00")
+        XCTAssertEqual(balance.lines[0].unit, "CNY")
 
         let claude = LiveBalanceCredentialReader.claude(settings: Data(#"{"env":{"ANTHROPIC_AUTH_TOKEN":"secret","ANTHROPIC_BASE_URL":"https://api.deepseek.com/anthropic"}}"#.utf8))
         XCTAssertEqual(claude, LiveBalanceCredential(baseURL: "https://api.deepseek.com/anthropic", apiKey: "secret"))

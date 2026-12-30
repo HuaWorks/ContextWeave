@@ -86,7 +86,7 @@ final class UsageTrendTests: XCTestCase {
         try append(store: store, root: root, agent: "claude", id: "other", messages: [(50, otherAgentDay)])
         _ = try store.reconcileSessions(
             agent: "codex",
-            liveExternalIDs: ["today", "yesterday", "last-month", "last-year", "old-year"]
+            liveExternalIDs: ["today", "yesterday", "last-month", "last-year", "old-year"], confirmed: ["archived"]
         )
 
         let day = try store.usageTrend(agent: "codex", granularity: .day, now: now, calendar: calendar)

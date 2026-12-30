@@ -14,11 +14,13 @@ struct ContentView: View {
     @State private var sessionStart = 0
     @State private var sessionLoadGeneration = UUID()
     @State private var loadingEarlier = false
-    @State private var copied = false
-    @State private var copyFeedback = UUID()
-    @State private var agentFilter: String?
+    @State private var handoffSession: SessionSummary?
     @State private var scrollTarget: SessionID?
     @State private var isAtBottom = true
+    @State private var askDrafts: [SessionID: String] = [:]
+    @State private var askAgent = ""
+    @State private var askProvider = ""
+    @State private var askModel = ""
     @State private var archivedAgentFilter: String?
     @State private var archivedPreview: SessionSummary?
     @State private var selectedTab: MainTab = .sessions
@@ -26,19 +28,14 @@ struct ContentView: View {
     @State private var showingSettings = false
     private static let transcriptBottomID = "transcript-bottom"
     private static let transcriptTopID = "transcript-top"
-    @AppStorage("contextweave.agentRailShowsNames") private var showsAgentNames = true
-
     private var filtered: [SessionSummary] {
-        model.sessions.filter { item in
-            settings.settings.agentEnabled(item.source.id.agent)
-                && (agentFilter == nil || item.source.id.agent == agentFilter)
-        }
+        model.sessions.filter { settings.settings.agentEnabled($0.source.id.agent) }
     }
 
     private var visibleAgents: [String] {
         let installed = AgentAppCatalog.installedIDs()
-        return HandoffService.supportedAgents.filter {
-            installed.contains($0) && settings.settings.agentShown($0)
+        return HandoffService.supportedAgents.filter { id in
+            (installed.contains(id) || model.sessions.contains(where: { $0.id.agent == id })) && settings.settings.agentShown(id)
         }
     }
 
@@ -48,21 +45,13 @@ struct ContentView: View {
         let sessions: [SessionSummary]
     }
     private var projectGroups: [ProjectGroup] {
-        var buckets = Dictionary(grouping: filtered.filter { !isIndependentChat($0) }, by: groupKey)
-        var labels: [String: String] = [:]
-        if agentFilter == "codex" {
-            for (id, name) in model.codexProjects.names {
-                let key = "codex-project/" + id
-                labels[key] = name
-                if buckets[key] == nil { buckets[key] = [] }
-            }
-        }
+        let buckets = Dictionary(grouping: filtered, by: groupKey)
         return buckets.map { key, sessions in
             let ordered = sessions.sorted { lhs, rhs in
                 if lhs.lastActivity != rhs.lastActivity { return lhs.lastActivity > rhs.lastActivity }
                 return lhs.title.localizedStandardCompare(rhs.title) == .orderedAscending
             }
-            return ProjectGroup(id: key, label: labels[key] ?? ordered.first.map { projectLabel(for: $0) } ?? key, sessions: ordered)
+            return ProjectGroup(id: key, label: ordered.first.map { projectLabel(for: $0) } ?? key, sessions: ordered)
         }
         .sorted { lhs, rhs in
             let left = lhs.sessions.map(\.lastActivity).max() ?? 0
@@ -85,16 +74,6 @@ struct ContentView: View {
             ProjectChoice(id: id, label: (counts[name] ?? 0) > 1 ? "\(name) · \(id.prefix(8))" : name)
         }.sorted { $0.label.localizedStandardCompare($1.label) == .orderedAscending }
     }
-    private func noteCopied() {
-        copied = true
-        let token = UUID()
-        copyFeedback = token
-        Task {
-            try? await Task.sleep(for: .seconds(1.6))
-            if copyFeedback == token { copied = false }
-        }
-    }
-
     private func sessionTitle(_ session: Session) -> String {
         model.sessions.first { $0.id == session.source.id }?.title ?? session.source.id.externalID
     }
@@ -151,6 +130,7 @@ struct ContentView: View {
     @ViewBuilder private var content: some View {
         if let sideTool {
             switch sideTool {
+            case .models: ModelConfigurationPage()
             case .agents: AgentConfigurationPage()
             case .mcp: MCPManagementPage()
             case .skills: SkillsManagementPage()
@@ -191,8 +171,10 @@ struct ContentView: View {
                 }
             }
         }
+        .sheet(item: $handoffSession) { item in
+            HandoffSheet(item: item)
+        }
         .task(id: selected) {
-            copied = false
             session = nil
             sessionStart = 0
             loadingEarlier = false
@@ -204,17 +186,14 @@ struct ContentView: View {
                 guard self.selected == selected, sessionLoadGeneration == generation, let page else { return }
                 session = page.session
                 sessionStart = page.start
+                await model.loadAnswers(for: selected)
             }
-        }
-        .onChange(of: agentFilter) { _ in
-            if let selected, !filtered.contains(where: { $0.id == selected }) { self.selected = nil }
         }
         .onChange(of: settings.settings.disabledAgents) { _ in reconcileAgentFilters() }
         .onChange(of: settings.settings.hiddenAgents) { _ in reconcileAgentFilters() }
     }
 
     private func reconcileAgentFilters() {
-        if let agentFilter, !visibleAgents.contains(agentFilter) { self.agentFilter = nil }
         if let archivedAgentFilter, !visibleAgents.contains(archivedAgentFilter) { self.archivedAgentFilter = nil }
         if let selected, !filtered.contains(where: { $0.id == selected }) { self.selected = nil }
     }
@@ -250,6 +229,11 @@ struct ContentView: View {
                                 ArchivedSessionCard(item: item, project: projectLabel(item.stableProjectID))
                             }
                             .buttonStyle(.plain)
+                            .overlay(alignment: .bottomTrailing) {
+                                Button(AppLanguage.text("archive.restore")) {
+                                    Task { await model.setArchive(item.id, archived: false) }
+                                }.controlSize(.small).padding(.trailing, 36).padding(.bottom, 10)
+                            }
                         }
                     }
                     .padding(24)
@@ -370,24 +354,13 @@ struct ContentView: View {
     }
 
     private var sessionList: some View {
-        HStack(spacing: 0) {
-            ProjectAgentRail(agentFilter: $agentFilter)
-            projectList
-        }
+        projectList
         .frame(
-            minWidth: showsAgentNames ? 468 : 340,
-            idealWidth: showsAgentNames ? 488 : 360,
-            maxWidth: showsAgentNames ? 488 : 360
+            minWidth: 300,
+            idealWidth: 340,
+            maxWidth: 380
         )
-        .animation(.easeInOut(duration: 0.16), value: showsAgentNames)
         .background(Weave.sidebar)
-    }
-
-    private func isIndependentChat(_ item: SessionSummary) -> Bool {
-        guard agentFilter == "codex", item.source.id.agent == "codex" else { return false }
-        let thread = item.source.id.externalID
-        if let project = model.codexProjects.memberships[thread], model.codexProjects.names[project] != nil { return false }
-        return model.codexProjects.projectlessThreads.contains(thread)
     }
 
     private func sessionButton(_ item: SessionSummary) -> some View {
@@ -395,13 +368,14 @@ struct ContentView: View {
             SessionCard(item: item, active: selected == item.id)
         }
         .buttonStyle(.plain)
+        .contextMenu {
+            Button(AppLanguage.text("archive.manual")) { Task { await model.setArchive(item.id, archived: true) } }
+        }
         .id(item.id)
         .accessibilityAddTraits(selected == item.id ? .isSelected : [])
     }
 
     private func groupKey(_ item: SessionSummary) -> String {
-        if agentFilter == "codex", let id = model.codexProjects.memberships[item.source.id.externalID],
-           model.codexProjects.names[id] != nil { return "codex-project/" + id }
         if let id = item.stableProjectID, !id.isEmpty { return id }
         if let path = item.projectID, !path.isEmpty { return path }
         return ""
@@ -409,7 +383,6 @@ struct ContentView: View {
 
     private func reveal(_ id: SessionID) {
         selectedTab = .sessions
-        if agentFilter != nil, agentFilter != id.agent { agentFilter = nil }
         if let item = model.sessions.first(where: { $0.id == id }) {
             let group = groupKey(item)
             collapsedProjects.remove(group)
@@ -426,67 +399,91 @@ struct ContentView: View {
     }
 
     private var projectList: some View {
-        ScrollViewReader { proxy in
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 12) {
-                let independentChats = filtered.filter(isIndependentChat)
-                if projectGroups.isEmpty && independentChats.isEmpty {
-                    Text(AppLanguage.text("handoff.hint"))
-                        .font(.caption)
-                        .foregroundStyle(Weave.muted)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 8)
-                        .padding(.top, 12)
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Text(AppLanguage.text("tab.sessions"))
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(Weave.ink)
+                Spacer(minLength: 8)
+                if model.isManualScanning {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Button {
+                        Task { await model.refresh(manual: true) }
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 13, weight: .medium))
+                            .frame(width: 24, height: 24)
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Weave.muted)
+                    .help(Text(AppLanguage.text("handoff.refresh")))
+                    .accessibilityLabel(Text(AppLanguage.text("handoff.refresh")))
                 }
-                ForEach(projectGroups) { group in
-                    let expanded = !collapsedProjects.contains(group.id)
-                    VStack(alignment: .leading, spacing: 8) {
-                        ProjectSectionHeader(label: group.label, count: group.sessions.count, expanded: expanded) {
-                            withAnimation(.easeInOut(duration: 0.16)) {
-                                if expanded { collapsedProjects.insert(group.id) } else { collapsedProjects.remove(group.id) }
-                            }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            Divider().overlay(Weave.line)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 12) {
+                        if projectGroups.isEmpty {
+                            Text(AppLanguage.text("handoff.hint"))
+                                .font(.caption)
+                                .foregroundStyle(Weave.muted)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, 8)
+                                .padding(.top, 12)
                         }
-                        if expanded {
-                            let showAll = expandedSessionProjects.contains(group.id)
-                            let visible = showAll ? group.sessions : Array(group.sessions.prefix(sessionPreviewLimit))
-                            ForEach(visible) { item in
-                                sessionButton(item)
-                            }
-                            if group.sessions.count > sessionPreviewLimit {
-                                SessionOverflowButton(
-                                    expanded: showAll,
-                                    hiddenCount: group.sessions.count - sessionPreviewLimit
-                                ) {
+                        ForEach(projectGroups) { group in
+                            let expanded = !collapsedProjects.contains(group.id)
+                            VStack(alignment: .leading, spacing: 8) {
+                                ProjectSectionHeader(label: group.label, count: group.sessions.count, expanded: expanded) {
                                     withAnimation(.easeInOut(duration: 0.16)) {
-                                        if showAll { expandedSessionProjects.remove(group.id) } else { expandedSessionProjects.insert(group.id) }
+                                        if expanded { collapsedProjects.insert(group.id) } else { collapsedProjects.remove(group.id) }
+                                    }
+                                }
+                                if expanded {
+                                    let showAll = expandedSessionProjects.contains(group.id)
+                                    let visible = showAll ? group.sessions : Array(group.sessions.prefix(sessionPreviewLimit))
+                                    ForEach(visible) { item in
+                                        sessionButton(item)
+                                    }
+                                    if group.sessions.count > sessionPreviewLimit {
+                                        SessionOverflowButton(
+                                            expanded: showAll,
+                                            hiddenCount: group.sessions.count - sessionPreviewLimit
+                                        ) {
+                                            withAnimation(.easeInOut(duration: 0.16)) {
+                                                if showAll { expandedSessionProjects.remove(group.id) } else { expandedSessionProjects.insert(group.id) }
+                                            }
+                                        }
                                     }
                                 }
                             }
+                            .padding(10)
+                            .background(
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .fill(Weave.card.opacity(0.28))
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .strokeBorder(Weave.line, lineWidth: 1)
+                            )
                         }
                     }
-                    .padding(10)
-                    .background(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .fill(Weave.card.opacity(0.28))
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .strokeBorder(Weave.line, lineWidth: 1)
-                    )
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 12)
                 }
-                ForEach(independentChats) { item in sessionButton(item) }
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 12)
-        }
-        .onChange(of: scrollTarget) { id in
-            guard let id else { return }
-            DispatchQueue.main.async {
-                withAnimation(.easeInOut(duration: 0.2)) {
-                    proxy.scrollTo(id, anchor: .center)
+                .onChange(of: scrollTarget) { id in
+                    guard let id else { return }
+                    DispatchQueue.main.async {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            proxy.scrollTo(id, anchor: .center)
+                        }
+                    }
                 }
             }
-        }
         }
     }
 
@@ -520,6 +517,9 @@ struct ContentView: View {
                                         sessionActive: session.runState == .running || session.runState == .awaitingApproval
                                     )
                                 }
+                            }
+                            ForEach(model.exchanges[session.source.id] ?? []) { exchange in
+                                AskExchangeCard(exchange: exchange)
                             }
                             Color.clear
                                 .frame(height: 1)
@@ -562,11 +562,26 @@ struct ContentView: View {
                     }
                     .animation(.easeInOut(duration: 0.15), value: isAtBottom)
                 }
+                AskBar(
+                    agents: answerAgents(for: session),
+                    agent: askAgentBinding(for: session),
+                    providers: answerProviderChoices(for: resolvedAnswerAgent(for: session)),
+                    provider: askProviderBinding(for: session),
+                    models: answerProviderChoice(for: session)?.models ?? [],
+                    model: askModelBinding(for: session),
+                    text: Binding(get: { askDrafts[session.source.id] ?? "" },
+                                  set: { askDrafts[session.source.id] = $0 }),
+                    running: model.isAnswering(session.source.id),
+                    bound: session.stableProjectID?.isEmpty == false,
+                    feedback: model.answerErrors[session.source.id],
+                    onCancel: { model.cancelAnswer(session.source.id) },
+                    onSend: { sendQuestion(session) }
+                )
             } else {
                 emptyTranscript
             }
         }
-        .frame(minWidth: 560, idealWidth: 820, maxWidth: .infinity, maxHeight: .infinity)
+        .frame(idealWidth: 820, maxWidth: .infinity, maxHeight: .infinity)
         .background(Weave.canvas)
     }
 
@@ -632,18 +647,18 @@ struct ContentView: View {
             HStack(spacing: 10) {
                 SessionIdentityText(id: session.source.id.externalID)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                if model.missingSources.contains(session.source.id) {
+                    Label(AppLanguage.text("archive.missing"), systemImage: "externaldrive.badge.exclamationmark")
+                        .font(.caption).foregroundStyle(.orange)
+                }
                 Button {
-                    guard let projectID = session.stableProjectID else { return }
-                    let id = session.source.id
-                    Task {
-                        if let context = await model.continuationText(project: projectID, session: id) {
-                            NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString(context, forType: .string)
-                            noteCopied()
-                        }
-                    }
+                    Task { await model.setArchive(session.source.id, archived: true) }
+                } label: { Image(systemName: "archivebox") }
+                .help(AppLanguage.text("archive.manual"))
+                Button {
+                    handoffSession = model.sessions.first { $0.id == session.source.id }
                 } label: {
-                    Label(copied ? AppLanguage.text("handoff.copied") : AppLanguage.text("handoff.copy"), systemImage: copied ? "checkmark" : "doc.on.doc")
+                    Label(AppLanguage.text("transfer.start"), systemImage: "arrow.right.arrow.left")
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.regular)
@@ -661,6 +676,262 @@ struct ContentView: View {
         EmptyHandoff()
     }
 
+    private func answerAgents(for session: Session) -> [String] {
+        let available = AnswerAgent.supported.filter { AnswerAgent.resolveExecutable($0) != nil }
+        return available.sorted { lhs, rhs in
+            (lhs == session.source.id.agent ? 0 : 1) < (rhs == session.source.id.agent ? 0 : 1)
+        }
+    }
+
+    private func askAgentBinding(for session: Session) -> Binding<String> {
+        let agents = answerAgents(for: session)
+        return Binding(
+            get: { agents.contains(askAgent) ? askAgent : (agents.first ?? "") },
+            set: { askAgent = $0 }
+        )
+    }
+
+    private func resolvedAnswerAgent(for session: Session) -> String {
+        let agents = answerAgents(for: session)
+        return agents.contains(askAgent) ? askAgent : (agents.first ?? "")
+    }
+
+    /// Providers the agent's page has switched on, filtered to formats the
+    /// headless answer engine can actually speak.
+    private func answerProviders(for agent: String) -> [ModelProvider] {
+        let enabled = settings.settings.enabledProviderIDs(for: agent)
+        return settings.settings.modelProviders.filter { provider in
+            provider.kind == .custom
+                && enabled.contains(provider.id)
+                && provider.endpoints.contains { AnswerAgent.supports(format: $0.format, for: agent) }
+        }
+    }
+
+    private func answerProviderChoices(for agent: String) -> [AnswerProviderChoice] {
+        var choices: [AnswerProviderChoice] = []
+        if AnswerAgent.supportsLocalLogin(agent) {
+            choices.append(AnswerProviderChoice(
+                id: "",
+                name: AppLanguage.text("settings.provider.builtin"),
+                models: []
+            ))
+        }
+        for provider in answerProviders(for: agent) {
+            choices.append(AnswerProviderChoice(id: provider.id, name: provider.name, models: provider.modelTargets))
+        }
+        return choices
+    }
+
+    private func resolvedAnswerProvider(for agent: String) -> AnswerProviderChoice? {
+        let choices = answerProviderChoices(for: agent)
+        return choices.first { $0.id == askProvider } ?? choices.first
+    }
+
+    private func answerProviderChoice(for session: Session) -> AnswerProviderChoice? {
+        resolvedAnswerProvider(for: resolvedAnswerAgent(for: session))
+    }
+
+    private func resolvedAnswerModel(for agent: String, provider: AnswerProviderChoice) -> String? {
+        guard !provider.id.isEmpty else { return nil }
+        if provider.models.contains(askModel) { return askModel }
+        return provider.models.first
+    }
+
+    private func askProviderBinding(for session: Session) -> Binding<String> {
+        let choices = answerProviderChoices(for: resolvedAnswerAgent(for: session))
+        return Binding(
+            get: {
+                if choices.contains(where: { $0.id == askProvider }) { return askProvider }
+                return choices.first?.id ?? ""
+            },
+            set: { value in
+                askProvider = value
+                askModel = ""
+            }
+        )
+    }
+
+    private func askModelBinding(for session: Session) -> Binding<String> {
+        let provider = resolvedAnswerProvider(for: resolvedAnswerAgent(for: session))
+        return Binding(
+            get: {
+                guard let provider else { return "" }
+                return provider.models.contains(askModel) ? askModel : (provider.models.first ?? "")
+            },
+            set: { askModel = $0 }
+        )
+    }
+
+    private func sendQuestion(_ session: Session) {
+        let question = (askDrafts[session.source.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !question.isEmpty,
+              let projectID = session.stableProjectID, !projectID.isEmpty else { return }
+        let agents = answerAgents(for: session)
+        let agent = agents.contains(askAgent) ? askAgent : (agents.first ?? "")
+        guard !agent.isEmpty else { return }
+        guard let provider = resolvedAnswerProvider(for: agent) else { return }
+        let providerID = provider.id.isEmpty ? nil : provider.id
+        let chosenModel = resolvedAnswerModel(for: agent, provider: provider)
+        if model.sendQuestion(question: question, agent: agent, project: projectID, session: session.source.id,
+                              providerID: providerID, model: chosenModel) {
+            askDrafts[session.source.id] = nil
+        }
+    }
+
+}
+
+private struct AnswerProviderChoice: Identifiable, Equatable {
+    let id: String
+    let name: String
+    let models: [String]
+}
+
+private struct AskBar: View {
+    let agents: [String]
+    @Binding var agent: String
+    let providers: [AnswerProviderChoice]
+    @Binding var provider: String
+    let models: [String]
+    @Binding var model: String
+    @Binding var text: String
+    let running: Bool
+    let bound: Bool
+    let feedback: String?
+    let onCancel: () -> Void
+    let onSend: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                TextField(AppLanguage.text("ask.placeholder"), text: $text)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 13))
+                    .onSubmit { if canSend { onSend() } }
+                if running { Button(AppLanguage.text("ask.cancel"), action: onCancel) }
+                Button(action: onSend) {
+                    Label(AppLanguage.text("ask.send"), systemImage: running ? "hourglass" : "sparkles")
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(!canSend)
+            }
+            if let message = bound ? feedback : AppLanguage.text("ask.noProject") {
+                Text(message).font(.caption).foregroundStyle(.orange)
+            }
+            let showsProviderPicker = providers.count > 1 || (providers.count == 1 && !providers[0].id.isEmpty)
+            if agents.count > 1 || showsProviderPicker || models.count > 1 {
+                HStack(spacing: 8) {
+                    if agents.count > 1 {
+                        Picker("", selection: $agent) {
+                            ForEach(agents, id: \.self) { id in
+                                Text(HandoffModel.agentName(id)).tag(id)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: 140)
+                        .help(AppLanguage.text("ask.agent"))
+                    }
+                    if showsProviderPicker {
+                        Picker("", selection: $provider) {
+                            ForEach(providers) { choice in
+                                Text(choice.name).tag(choice.id)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: 200)
+                        .help(AppLanguage.text("ask.provider"))
+                    }
+                    if models.count > 1 {
+                        Picker("", selection: $model) {
+                            ForEach(models, id: \.self) { value in
+                                Text(value).tag(value)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: 190)
+                        .help(AppLanguage.text("ask.model"))
+                    }
+                    Spacer(minLength: 0)
+                }
+            }
+            if agents.isEmpty {
+                Text(AppLanguage.text("ask.noAgent"))
+                    .font(.caption)
+                    .foregroundStyle(Weave.muted)
+            } else if providers.isEmpty {
+                Text(AppLanguage.text("ask.needProvider"))
+                    .font(.caption)
+                    .foregroundStyle(Weave.muted)
+            }
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 10)
+        .background(Weave.card.opacity(0.55))
+        .overlay(alignment: .top) { Rectangle().fill(Weave.line).frame(height: 1) }
+    }
+
+    private var canSend: Bool {
+        bound && !running && !agents.isEmpty && !providers.isEmpty
+            && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+}
+
+private struct AskExchangeCard: View {
+    let exchange: AnswerExchange
+    @State private var copied = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: "bubble.left.fill")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Weave.muted)
+                    .padding(.top, 3)
+                Text(exchange.question)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Weave.ink)
+                    .textSelection(.enabled)
+            }
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Weave.muted)
+                    .padding(.top, 3)
+                if let answer = exchange.answer {
+                    Text(answer)
+                        .font(.system(size: 13))
+                        .foregroundStyle(Weave.ink)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Button {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(answer, forType: .string)
+                        copied = true
+                    } label: {
+                        Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                    }
+                    .buttonStyle(.borderless)
+                    .help(AppLanguage.text("ask.copy"))
+                } else if let failure = exchange.failure {
+                    Label(failure, systemImage: "exclamationmark.triangle")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.red)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                } else {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text(AppLanguage.text("ask.answering"))
+                            .font(.system(size: 12))
+                            .foregroundStyle(Weave.muted)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+        }
+        .padding(12)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Weave.card.opacity(0.4)))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Weave.line, lineWidth: 1))
+    }
 }
 
 private struct EmptyHandoff: View {
@@ -977,7 +1248,7 @@ private struct AppRail: View {
             .padding(.top, 10)
             Spacer(minLength: 0)
             VStack(spacing: 4) {
-                ForEach([SideTool.agents, .skills, .mcp]) { tool in
+                ForEach([SideTool.models, .agents, .skills, .mcp]) { tool in
                     RailIconButton(symbol: tool.icon, title: tool.title, selected: sideTool == tool) {
                         sideTool = sideTool == tool ? nil : tool
                     }
@@ -1006,230 +1277,6 @@ private struct AppRail: View {
             selected: settingsPresented,
             hovering: isHoveringSettings
         )
-    }
-}
-
-private struct ProjectAgentRail: View {
-    @Binding var agentFilter: String?
-    @EnvironmentObject private var model: HandoffModel
-    @EnvironmentObject private var settings: SettingsStore
-    @AppStorage("contextweave.agentRailShowsNames") private var showsNames = true
-    @State private var isHoveringRefresh = false
-    @State private var isHoveringCollapse = false
-    @State private var quotas: [String: String] = [:]
-
-    private var visibleAgents: [String] {
-        let installed = AgentAppCatalog.installedIDs()
-        return HandoffService.supportedAgents.filter {
-            installed.contains($0) && settings.settings.agentShown($0)
-        }
-    }
-
-    var body: some View {
-        VStack(spacing: 4) {
-            AgentRailButton(
-                symbol: "circle.grid.2x2",
-                name: AppLanguage.text("handoff.agent.rail.all"),
-                compact: !showsNames,
-                tint: Weave.thread,
-                selected: agentFilter == nil,
-                help: AppLanguage.text("handoff.agent.all")
-            ) { agentFilter = nil }
-            ForEach(visibleAgents, id: \.self) { agent in
-                agentButton(agent, HandoffModel.agentName(agent), Weave.agent(agent))
-            }
-            Spacer(minLength: 0)
-            Rectangle()
-                .fill(Weave.line)
-                .frame(height: 1)
-                .padding(.horizontal, showsNames ? 2 : 6)
-                .padding(.bottom, 6)
-            refreshAction
-            collapseAction
-        }
-        .padding(.horizontal, showsNames ? 8 : 6)
-        .padding(.top, 12)
-        .padding(.bottom, 8)
-        .frame(width: showsNames ? 176 : 48)
-        .frame(maxHeight: .infinity)
-        .overlay(alignment: .trailing) { Rectangle().fill(Weave.line).frame(width: 1) }
-        .task { await loadQuotas() }
-    }
-
-    private func agentButton(_ agent: String, _ name: String, _ tint: Color) -> some View {
-        AgentRailButton(
-            agent: agent,
-            name: name,
-            quota: showsNames ? quotas[agent] : nil,
-            compact: !showsNames,
-            tint: tint,
-            selected: agentFilter == agent,
-            help: quotas[agent].map { "\(name) · \($0)" } ?? name
-        ) { agentFilter = agent }
-    }
-
-    private func loadQuotas() async {
-        let installed = AgentAppCatalog.installedIDs()
-        if installed.contains("claude"), settings.settings.agentShown("claude"), claudeLoginCanQuery() {
-            await loadQuota("claude") { try await AccountQuotaService.claude() }
-        }
-        if installed.contains("codex"), settings.settings.agentShown("codex") {
-            await loadQuota("codex") { try await AccountQuotaService.codex(home: AppPaths.codexHome) }
-        }
-        if installed.contains("antigravity"), settings.settings.agentShown("antigravity"),
-           let path = AgentAppCatalog.snapshot().first(where: { $0.agent == "antigravity" })?.path,
-           !path.hasSuffix(".app") {
-            let config = try? Data(contentsOf: AppPaths.antigravityConfigHome.appendingPathComponent("config.json"))
-            await loadQuota("antigravity") { try await OfficialQuota.antigravity(executable: path, config: config) }
-        }
-    }
-
-    private func claudeLoginCanQuery() -> Bool {
-        let paths = ClaudePaths()
-        let config = try? Data(contentsOf: paths.configuration)
-        let settings = try? Data(contentsOf: paths.directory.appendingPathComponent("settings.json"))
-        return LocalAccountCatalog.claude(config: config, settings: settings, environment: ProcessInfo.processInfo.environment).canQuery
-    }
-
-    private func loadQuota(_ agent: String, _ query: () async throws -> AccountQuota) async {
-        guard let quota = try? await query() else { return }
-        quotas[agent] = QuotaCaption.text(quota)
-    }
-
-    private var refreshAction: some View {
-        Button {
-            Task { await model.refresh(manual: true) }
-        } label: {
-            HStack(spacing: 6) {
-                if model.isManualScanning {
-                    ProgressView()
-                        .controlSize(.small)
-                        .frame(width: 16, height: 16)
-                } else {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 12, weight: .semibold))
-                        .frame(width: 16, height: 16)
-                }
-                if showsNames {
-                    Text(AppLanguage.text("handoff.refresh"))
-                        .font(.caption.weight(.medium))
-                        .lineLimit(1)
-                    Spacer(minLength: 0)
-                }
-            }
-            .foregroundStyle(model.isManualScanning ? Weave.muted : (isHoveringRefresh ? Weave.thread : Weave.ink))
-            .padding(.horizontal, showsNames ? 7 : 0)
-            .padding(.vertical, 6)
-            .frame(maxWidth: .infinity, alignment: showsNames ? .leading : .center)
-            .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(isHoveringRefresh && !model.isManualScanning ? Weave.card : Color.clear)
-            )
-            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-        }
-        .buttonStyle(.plain)
-        .onHover { isHoveringRefresh = $0 }
-        .disabled(model.isManualScanning)
-        .help(Text(AppLanguage.text("handoff.refresh")))
-        .accessibilityLabel(Text(AppLanguage.text("handoff.refresh")))
-    }
-
-    private var collapseAction: some View {
-        Button {
-            withAnimation(.easeInOut(duration: 0.16)) { showsNames.toggle() }
-        } label: {
-            HStack(spacing: 6) {
-                Image(systemName: showsNames ? "chevron.left" : "chevron.right")
-                    .font(.system(size: 11, weight: .bold))
-                    .frame(width: 16, height: 16)
-                if showsNames {
-                    Text(AppLanguage.text("handoff.agent.rail.collapse"))
-                        .font(.caption.weight(.medium))
-                        .lineLimit(1)
-                    Spacer(minLength: 0)
-                }
-            }
-            .foregroundStyle(isHoveringCollapse ? Weave.thread : Weave.muted)
-            .padding(.horizontal, showsNames ? 7 : 0)
-            .padding(.vertical, 6)
-            .frame(maxWidth: .infinity, alignment: showsNames ? .leading : .center)
-            .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(isHoveringCollapse ? Weave.card : Color.clear)
-            )
-            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-        }
-        .buttonStyle(.plain)
-        .onHover { isHoveringCollapse = $0 }
-        .help(Text(AppLanguage.text(showsNames ? "handoff.agent.rail.collapse" : "handoff.agent.rail.expand")))
-        .accessibilityLabel(Text(AppLanguage.text(showsNames ? "handoff.agent.rail.collapse" : "handoff.agent.rail.expand")))
-    }
-}
-
-private struct AgentRailButton: View {
-    var symbol: String? = nil
-    var agent: String? = nil
-    let name: String
-    var quota: String? = nil
-    var compact = false
-    let tint: Color
-    let selected: Bool
-    let help: String
-    let action: () -> Void
-    @State private var hovering = false
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 6) {
-                mark
-                if !compact {
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(name)
-                            .font(.caption.weight(.medium))
-                            .lineLimit(1)
-                        if let quota {
-                            Text(quota)
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
-                    }
-                    Spacer(minLength: 0)
-                }
-            }
-            .foregroundStyle(selected ? tint : Weave.ink)
-            .padding(.horizontal, compact ? 0 : 7)
-            .padding(.vertical, 6)
-            .frame(maxWidth: .infinity, alignment: compact ? .center : .leading)
-            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(background))
-            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(border, lineWidth: 1))
-            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-        }
-        .buttonStyle(.plain)
-        .onHover { hovering = $0 }
-        .help(Text(help))
-        .accessibilityLabel(Text(help))
-        .accessibilityAddTraits(selected ? .isSelected : [])
-    }
-
-    @ViewBuilder private var mark: some View {
-        if let agent {
-            AgentMark(agent: agent, size: 18)
-        } else if let symbol {
-            Image(systemName: symbol)
-                .font(.system(size: 12, weight: .semibold))
-                .frame(width: 16, height: 16)
-        }
-    }
-
-    private var background: Color {
-        if selected { return tint.opacity(0.16) }
-        return hovering ? Weave.card.opacity(0.95) : Weave.card
-    }
-
-    private var border: Color {
-        if selected { return tint.opacity(0.55) }
-        return hovering ? Weave.muted.opacity(0.35) : Weave.line
     }
 }
 

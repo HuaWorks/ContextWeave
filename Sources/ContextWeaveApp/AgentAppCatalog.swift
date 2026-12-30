@@ -29,24 +29,24 @@ struct AgentAppSpec: Equatable, Sendable {
 enum AgentAppCatalog {
     static let apps: [AgentAppSpec] = [
         spec("claude", "Claude Code", binaries: ["claude"], install: claudeInstall, hint: "agents.page.viaScript", captures: true, mcp: true),
-        spec("claude-desktop", "Claude Desktop", bundleID: "com.anthropic.claudefordesktop", hint: "agents.page.viaApp"),
-        spec("codex", "Codex", binaries: ["codex"], bundleID: "com.openai.codex", install: "npm i -g @openai/codex@latest", hint: "agents.page.viaNpm", captures: true, mcp: true),
-        spec("cursor", "Cursor", binaries: ["cursor"], bundleID: "com.todesktop.230313mzl4w4u92", hint: "agents.page.viaApp", captures: true, mcp: true),
+        spec("codex", "Codex", binaries: ["codex"], install: "npm i -g @openai/codex@latest", hint: "agents.page.viaNpm", captures: true, mcp: true),
+        spec("cursor", "Cursor", binaries: ["cursor"], hint: "agents.page.viaApp", captures: true, mcp: true),
         spec("gemini", "Gemini CLI", binaries: ["gemini"], install: "npm i -g @google/gemini-cli@latest", hint: "agents.page.viaNpm"),
-        spec("grokbuild", "Grok Build", binaries: ["grok"], extraDirectories: [".grok/bin"], install: grokInstall, hint: "agents.page.viaNpm"),
-        spec("opencode", "OpenCode", binaries: ["opencode"], install: opencodeInstall, hint: "agents.page.viaScript"),
+        spec("grokbuild", "Grok Build", binaries: ["grok"], extraDirectories: [".grok/bin"], install: grokInstall, hint: "agents.page.viaNpm", captures: true),
+        spec("opencode", "OpenCode", binaries: ["opencode"], extraDirectories: [".opencode/bin"], configDirectory: ".local/share/opencode", install: opencodeInstall, hint: "agents.page.viaScript", captures: true),
         spec("openclaw", "OpenClaw", binaries: ["openclaw"], install: "npm i -g openclaw@latest", hint: "agents.page.viaNpm"),
         spec("hermes", "Hermes", binaries: ["hermes"], install: hermesInstall, hint: "agents.page.viaScript"),
         spec("pi", "Pi", binaries: ["pi"], install: "npm i -g @earendil-works/pi-coding-agent@latest", hint: "agents.page.viaNpm"),
         spec("mcode", "MiniMax Code", binaries: ["mcode"], install: mcodeInstall, hint: "agents.page.viaScript"),
         spec("kimi", "Kimi Code", binaries: ["kimi"], install: kimiInstall, hint: "agents.page.viaScript"),
-        spec("dsh", "DeepSeek Harness", binaries: ["dsh"], bundleID: "com.deepseek.dsh", install: "npm i -g @deepseek-ai/dsh@latest --engine-strict", hint: "agents.page.viaNpm", captures: true, mcp: true),
-        spec("antigravity", "Antigravity", binaries: ["agy"], bundleID: "com.google.antigravity", install: agyInstall, hint: "agents.page.viaScript", captures: true, mcp: true),
+        spec("dsh", "DeepSeek Harness", binaries: ["dsh"], install: "npm i -g @deepseek-ai/dsh@latest --engine-strict", hint: "agents.page.viaNpm", captures: true, mcp: true),
+        spec("antigravity", "Antigravity", binaries: ["agy"], install: agyInstall, hint: "agents.page.viaScript", captures: true, mcp: true),
         spec("omp", "Oh My Pi", binaries: ["omp"], install: "bun install -g @oh-my-pi/pi-coding-agent@latest", hint: "agents.page.viaBun"),
         spec("copilot", "GitHub Copilot CLI", binaries: ["copilot"], install: "npm i -g @github/copilot@latest", hint: "agents.page.viaNpm"),
         spec("workbuddy", "WorkBuddy", configDirectory: ".workbuddy", hint: "agents.page.viaConfig"),
         spec("codebuddy", "CodeBuddy", binaries: ["codebuddy"], install: "npm i -g @tencent-ai/codebuddy-code@latest", hint: "agents.page.viaNpm"),
-        spec("zcode", "ZCode", configDirectory: ".zcode", hint: "agents.page.viaConfig")
+        spec("mimo", "MiMo Code", binaries: ["mimo"], extraDirectories: [".mimo/bin", ".mimocode/bin"], configDirectory: ".local/share/mimocode", hint: "agents.page.viaConfig", captures: true),
+        spec("zcode", "ZCode", binaries: ["zcode"], extraDirectories: [".zcode/bin"], configDirectory: ".zcode", hint: "agents.page.viaConfig", captures: true)
     ]
 
     static func name(_ id: String) -> String {
@@ -97,10 +97,24 @@ enum AgentAppCatalog {
 
     static func openInstallTerminal(id: String, command: String) throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("contextweave-install-\(id).command")
-        let script = "#!/bin/bash\nset -euo pipefail\n\(command)\nprintf '\\n安装结束，可以关闭这个窗口。\\n'\n"
+        let script = "#!/bin/bash\nset -euo pipefail\n\(command)\n\(linkStep(binary: spec(id)?.binaries.first))\nprintf '\\n安装结束，可以关闭这个窗口。\\n'\n"
         try script.write(to: url, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
         NSWorkspace.shared.open(url)
+    }
+
+    /// npm drops global CLIs into its prefix bin, which is often off PATH. Link
+    /// the fresh CLI into ~/.local/bin so the terminal and this app both see it.
+    private static func linkStep(binary: String?) -> String {
+        guard let binary, !binary.isEmpty else { return "" }
+        return """
+        npm_bin="$(npm prefix -g 2>/dev/null || true)/bin"
+        if [ -x "$npm_bin/\(binary)" ] && [ ! -e "$HOME/.local/bin/\(binary)" ]; then
+            mkdir -p "$HOME/.local/bin"
+            ln -s "$npm_bin/\(binary)" "$HOME/.local/bin/\(binary)"
+            printf '已链接 %s 到 ~/.local/bin\\n' '\(binary)'
+        fi
+        """
     }
 
     static func readVersion(executable path: String) -> String? {
@@ -141,6 +155,17 @@ enum AgentAppCatalog {
         let nvm = home.appendingPathComponent(".nvm/versions/node")
         if let versions = try? FileManager.default.contentsOfDirectory(at: nvm, includingPropertiesForKeys: nil) {
             directories.append(contentsOf: versions.map { $0.appendingPathComponent("bin").path })
+        }
+        // npm installs global CLIs into a prefix bin that is not always on PATH
+        // (a standalone node under ~/.local/lib, for example). Whenever node or
+        // npm is visible here, probe the real directory behind its link too.
+        for directory in directories {
+            for tool in ["npm", "node"] {
+                let link = URL(fileURLWithPath: directory).appendingPathComponent(tool)
+                if FileManager.default.isExecutableFile(atPath: link.path) {
+                    directories.append(link.resolvingSymlinksInPath().deletingLastPathComponent().path)
+                }
+            }
         }
         var seen = Set<String>()
         for directory in directories where seen.insert(directory).inserted {

@@ -14,9 +14,8 @@ struct UsagePage: View {
     @State private var trendRefreshTask: Task<Void, Never>?
 
     private var visibleRecords: [AgentUsageRecord] {
-        let installed = AgentAppCatalog.installedIDs()
         let allowed = Set(HandoffService.supportedAgents.filter {
-            installed.contains($0) && settings.settings.agentShown($0)
+            settings.settings.agentShown($0)
         })
         let byAgent = Dictionary(uniqueKeysWithValues: records.map { ($0.agent, $0) })
         return HandoffService.supportedAgents.compactMap { agent in
@@ -41,7 +40,20 @@ struct UsagePage: View {
         trend.contains { $0.value(for: metric) > 0 }
     }
 
+    @State private var showTokens = true
+
     var body: some View {
+        VStack(spacing: 0) {
+            Picker("", selection: $showTokens) {
+                Text(AppLanguage.text("tokens.title")).tag(true)
+                Text(AppLanguage.text("tokens.activity")).tag(false)
+            }.pickerStyle(.segmented).labelsHidden().frame(width: 300).padding(12)
+            Divider()
+            if showTokens { TokenDashboard() } else { activity }
+        }
+    }
+
+    private var activity: some View {
         HStack(spacing: 0) {
             agentList
             Divider()
@@ -437,44 +449,5 @@ struct UsagePage: View {
             selectedAgent = next
             trends = nil
         }
-    }
-}
-
-enum QuotaCaption {
-    /// Compact rail summary. Shows the 5-hour and weekly windows separately so a single
-    /// minimum no longer hides which window the number belongs to.
-    static func text(_ quota: AccountQuota) -> String? {
-        let fiveHour = quota.lines.first { $0.kind == .fiveHour && $0.remainingPercent != nil }
-        let weekly = quota.lines.first { $0.kind == .weekly && $0.remainingPercent != nil }
-        if fiveHour != nil || weekly != nil {
-            let parts = [
-                fiveHour.map { part($0, labelKey: "usage.window.fiveHour.short") },
-                weekly.map { part($0, labelKey: "usage.window.weekly.short") }
-            ].compactMap { $0 }
-            return String(format: AppLanguage.text("usage.quota.compact"), parts.joined(separator: " · "))
-        }
-        if let scoped = quota.lines
-            .filter({ $0.kind == .scopedWeekly && $0.remainingPercent != nil })
-            .min(by: { ($0.remainingPercent ?? 101) < ($1.remainingPercent ?? 101) }) {
-            let label = scoped.scopeName ?? AppLanguage.text("settings.accounts.window.weekly")
-            let detail = "\(label) \(percent(scoped.remainingPercent ?? 0))"
-            return String(format: AppLanguage.text("usage.quota.compact"), detail)
-        }
-        if quota.lines.contains(where: { $0.unlimited }) {
-            return AppLanguage.text("settings.accounts.unlimited")
-        }
-        if let line = quota.lines.first(where: { $0.amount != nil }) {
-            return [line.amount, line.unit].compactMap { $0 }.joined(separator: " ")
-        }
-        return quota.plan
-    }
-
-    private static func part(_ line: QuotaLine, labelKey: String) -> String {
-        "\(AppLanguage.text(labelKey)) \(percent(line.remainingPercent ?? 0))"
-    }
-
-    private static func percent(_ value: Double) -> String {
-        let number = value.rounded() == value ? String(format: "%.0f", value) : String(format: "%.1f", value)
-        return "\(number)%"
     }
 }

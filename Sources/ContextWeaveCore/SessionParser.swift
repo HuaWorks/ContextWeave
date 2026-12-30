@@ -22,6 +22,7 @@ struct CaptureState: Equatable {
     var externalID: String?
     var cwd: String?
     var lineIndex: Int
+    var tokens = TokenBatch()
     var usesOrdinals: Bool
     var rejected: Bool
     var runState: SessionRunState?
@@ -46,7 +47,7 @@ struct ParsedChunk {
 
 /// Parsers consume source events, not rendered chat text. IDs remain stable on append.
 public enum SessionParser {
-    static let version = "parser-4"
+    static let version = "parser-5"
 
     public static func parse(_ text: String, agent: String, path: String) throws -> Session? {
         try consume(Data(text.utf8), agent: agent, path: path, state: CaptureState(agent: agent)).session
@@ -125,13 +126,20 @@ public enum SessionParser {
                   let event = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
                 throw CaptureError.invalid("Malformed JSON at line \(index + 1) in \(path)")
             }
+            state.tokens.consume(event, agent: agent, index: index, parse: parseISO)
             if event["ordinal"] as? Int == nil { usesOrdinals = false }
             let eventID = event["ordinal"] as? Int ?? event["step_index"] as? Int ?? index
             let type = event["type"] as? String ?? ""
             let payload = event["payload"] as? [String: Any] ?? [:]
             let eventBody = event["data"] as? [String: Any] ?? [:]
             let timestamp: Int64?
-            if agent == "codex" {
+            if agent == "grokbuild" {
+                let params = event["params"] as? [String: Any]
+                let meta = params?["_meta"] as? [String: Any]
+                timestamp = meta?["agentTimestampMs"] as? Int64 ?? (event["timestamp"] as? Double).flatMap {
+                    $0 > 0 && $0 < 10_000_000_000 ? Int64($0 * 1000) : nil
+                }
+            } else if agent == "codex" {
                 timestamp = type == "response_item" ? parseISO(event["timestamp"]) : nil
             } else if agent == "claude" {
                 timestamp = parseISO(event["timestamp"])
@@ -144,7 +152,26 @@ public enum SessionParser {
                 guard !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
                 messages.append(SessionMessage(id: "\(agent == "claude" ? (event["uuid"] as? String ?? String(eventID)) : String(eventID))\(suffix)", role: role, content: content, timestampMilliseconds: timestamp, sourceOrdinal: agent == "claude" ? index * 1000 + (Int(suffix.dropFirst()) ?? 0) : nil))
             }
-            if agent == "codex" {
+            if agent == "grokbuild" {
+                guard let params = event["params"] as? [String: Any],
+                      let update = params["update"] as? [String: Any] else { continue }
+                let meta = params["_meta"] as? [String: Any]
+                let id = params["sessionId"] as? String ?? URL(fileURLWithPath: path).deletingLastPathComponent().lastPathComponent
+                guard externalID == nil || externalID == id else { throw CaptureError.invalid("Mixed Grok sessions") }
+                externalID = id
+                let content = update["content"] as? [String: Any]
+                let text = content?["text"] as? String ?? ""
+                switch update["sessionUpdate"] as? String {
+                case "user_message_chunk":
+                    if meta?["hideFromScrollback"] as? Bool != true && update["hideFromScrollback"] as? Bool != true {
+                        append(.user, text)
+                        state.runState = .running
+                    }
+                case "agent_message_chunk": append(.assistant, text)
+                case "turn_completed": state.runState = .finished
+                default: break
+                }
+            } else if agent == "codex" {
                 if type == "event_msg" {
                     switch payload["type"] as? String {
                     case "task_started": state.runState = .running

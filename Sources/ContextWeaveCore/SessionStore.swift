@@ -103,8 +103,7 @@ final class SessionStore {
         }
         do {
             sqlite3_busy_timeout(db, 10_000)
-            let version = try userVersion()
-            guard version <= 15 else { throw CaptureError.invalid("Database schema version \(version) is newer than this application supports.") }
+            try validateSchemaVersion(userVersion())
             try run("PRAGMA journal_mode=WAL")
             try run("PRAGMA foreign_keys=ON")
             try migrate()
@@ -137,7 +136,38 @@ final class SessionStore {
     }
 
     /// Commits parsed messages and the file cursor together. A shorter full reread keeps the stored history.
-    func commitCapture(path: String, cursor: FileCursor, session: Session?, fullReplace: Bool, previousAgent: String?, previousExternalID: String?, expectedCursor: FileCursor?) throws {
+    func lastTokenModel(_ path: String) throws -> String {
+        try rows("SELECT model FROM token_models WHERE path=?", [path]).first?[0] ?? ""
+    }
+
+    private func writeTokens(_ batch: TokenBatch, agent: String, id: String, path: String) throws {
+        if !batch.model.isEmpty {
+            try run("INSERT OR REPLACE INTO token_models VALUES(?,?)", [path, batch.model])
+        }
+        for e in batch.events {
+            try run("""
+                INSERT INTO token_events VALUES(?,?,?,?,?,?,?,?,?,?)
+                ON CONFLICT(agent,session,event) DO UPDATE SET stamp=excluded.stamp,model=excluded.model,
+                input=excluded.input,output=excluded.output,cached=excluded.cached,total=excluded.total,explicit=excluded.explicit
+                WHERE excluded.explicit > token_events.explicit OR
+                    (excluded.explicit = token_events.explicit AND
+                        (excluded.total,excluded.cached) >= (token_events.total,token_events.cached))
+                """, [agent,id,e.key,String(e.timestamp),e.model,String(e.input),String(e.output),String(e.cached),String(e.total),e.explicit ? "1" : "0"])
+        }
+    }
+
+    func tokenUsage() throws -> [TokenRecord] {
+        try rows("""
+            SELECT agent,session,model,CASE WHEN stamp>0 THEN date(stamp/1000,'unixepoch','localtime') ELSE '' END AS day,
+            sum(input),sum(output),sum(cached),sum(total) FROM token_events GROUP BY agent,session,model,day ORDER BY day DESC
+            """).map { r in
+                TokenRecord(agent: r[0] ?? "", session: r[1] ?? "", model: r[2] ?? "", day: r[3] ?? "",
+                            input: Int(r[4] ?? "") ?? 0, output: Int(r[5] ?? "") ?? 0,
+                            cached: Int(r[6] ?? "") ?? 0, total: Int(r[7] ?? "") ?? 0)
+            }
+    }
+
+    func commitCapture(path: String, cursor: FileCursor, session: Session?, fullReplace: Bool, previousAgent: String?, previousExternalID: String?, expectedCursor: FileCursor?, tokens: TokenBatch = TokenBatch(), tokenAgent: String? = nil) throws {
         try run("BEGIN IMMEDIATE")
         do {
             // The file was parsed outside the write transaction. Another process may have
@@ -177,10 +207,16 @@ final class SessionStore {
                     let title = Self.cleanTitle(session.agentTitle)
                         ?? (storedTitle?.isEmpty == false ? storedTitle : nil)
                         ?? Self.displayTitle(candidates, fallback: externalID)
-                    try run("INSERT INTO sessions(agent, external_id, project, title, message_count, activity, source_path, ordinals, stable_project_id, run_state, archived_at) VALUES(?,?,?,?,?,?,?,?,?,?,NULL) ON CONFLICT(agent, external_id) DO UPDATE SET project=excluded.project, title=excluded.title, message_count=excluded.message_count, activity=excluded.activity, source_path=excluded.source_path, ordinals=excluded.ordinals, stable_project_id=excluded.stable_project_id, run_state=excluded.run_state, archived_at=NULL", [agent, externalID, assignment.path, title, String(total), String(activity), path, cursor.ordinals ? "1" : "0", assignment.stableID, session.runState?.rawValue])
+                    try run("INSERT INTO sessions(agent, external_id, project, title, message_count, activity, source_path, ordinals, stable_project_id, run_state, archived_at) VALUES(?,?,?,?,?,?,?,?,?,?,NULL) ON CONFLICT(agent, external_id) DO UPDATE SET project=excluded.project, title=excluded.title, message_count=excluded.message_count, activity=excluded.activity, source_path=excluded.source_path, ordinals=excluded.ordinals, stable_project_id=excluded.stable_project_id, run_state=excluded.run_state", [agent, externalID, assignment.path, title, String(total), String(activity), path, cursor.ordinals ? "1" : "0", assignment.stableID, session.runState?.rawValue])
                 } else if let runState = cursor.runState, let agent, let externalID {
                     try run("UPDATE sessions SET run_state=? WHERE agent=? AND external_id=?", [runState, agent, externalID])
                 }
+            }
+            if let tokenAgent, !cursor.rejected, let id = cursor.externalID {
+                if tokenAgent == "grokbuild" {
+                    try run("DELETE FROM token_events WHERE agent=? AND session=?", [tokenAgent,id])
+                }
+                try writeTokens(tokens, agent: tokenAgent, id: id, path: path)
             }
             try writeCursor(path, cursor)
             try run("COMMIT")
@@ -272,6 +308,55 @@ final class SessionStore {
     }
     func latestMessages(_ id: SessionID, limit: Int, skip: Int) throws -> [SessionMessage] {
         try rows("SELECT message_id, role, content, timestamp FROM messages WHERE agent=? AND external_id=? ORDER BY ordinal DESC, message_id DESC LIMIT ? OFFSET ?", [id.agent, id.externalID, String(limit), String(skip)]).reversed().map(Self.message(from:))
+    }
+
+    // MARK: - Direct answers
+
+    /// Saves a ContextWeave direct answer so it outlives the app and is never
+    /// wiped by capture re-sync (which rebuilds `messages` from source files).
+    func saveAnswer(_ exchange: AnswerExchange, for id: SessionID) throws {
+        func ms(_ date: Date?) -> String {
+            date.map { String(Int64($0.timeIntervalSince1970 * 1000)) } ?? ""
+        }
+        try run(
+            "INSERT INTO answers(agent, external_id, id, question, answer_agent, answer, failure, created_at, finished_at) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(agent, external_id, id) DO UPDATE SET question=excluded.question, answer_agent=excluded.answer_agent, answer=excluded.answer, failure=excluded.failure, finished_at=excluded.finished_at",
+            [
+                id.agent,
+                id.externalID,
+                exchange.id.uuidString,
+                exchange.question,
+                exchange.agent,
+                exchange.answer ?? "",
+                exchange.failure ?? "",
+                ms(exchange.finishedAt ?? Date()),
+                ms(exchange.finishedAt)
+            ]
+        )
+    }
+
+    /// Direct answers for a session, oldest first.
+    func answers(for id: SessionID) throws -> [AnswerExchange] {
+        try rows(
+            "SELECT id, question, answer_agent, answer, failure, created_at, finished_at FROM answers WHERE agent=? AND external_id=? ORDER BY created_at, rowid",
+            [id.agent, id.externalID]
+        ).compactMap(Self.answer(from:))
+    }
+
+    func recentSuccessfulAnswers(for id: SessionID) throws -> [AnswerExchange] {
+        try rows("""
+            SELECT id, question, answer_agent, answer, failure, created_at, finished_at FROM answers
+            WHERE agent=? AND external_id=? AND COALESCE(failure, '')='' AND answer <> ''
+            ORDER BY created_at DESC, rowid DESC LIMIT 4
+            """, [id.agent, id.externalID]).compactMap(Self.answer(from:))
+    }
+
+    private static func answer(from row: [String?]) -> AnswerExchange? {
+        guard let idString = row[0], let uuid = UUID(uuidString: idString), let question = row[1] else { return nil }
+        let agent = row[2] ?? ""
+        let answer = row[3].flatMap { $0.isEmpty ? nil : $0 }
+        let failure = row[4].flatMap { $0.isEmpty ? nil : $0 }
+        let finished = row[6].flatMap { Int64($0) }.map { Date(timeIntervalSince1970: TimeInterval($0) / 1000) }
+        return AnswerExchange(id: uuid, question: question, agent: agent, answer: answer, failure: failure, finishedAt: finished)
     }
     func memories(project: String, limit: Int = 24) throws -> [ProjectMemory] {
         try rows("SELECT m.kind, m.agent, m.external_id, m.content, m.updated_at, m.stable_project_id, m.id, m.status, m.source_message_id, m.scope FROM memories m LEFT JOIN sessions s ON s.agent=m.agent AND s.external_id=m.external_id WHERE m.status='confirmed' AND (m.scope='global' OR (m.scope='project' AND m.stable_project_id=(SELECT project_id FROM workspaces WHERE device_id=? AND path=?))) ORDER BY CASE m.scope WHEN 'global' THEN 0 ELSE 1 END, m.updated_at DESC LIMIT ?", [deviceID, project, String(limit)]).compactMap(Self.memory(from:))
@@ -374,38 +459,53 @@ final class SessionStore {
         return try rows(query, [String(limit)]).map(summary(from:))
     }
 
-    /// Hide sessions that are no longer present in an authoritative source scan.
-    /// Archived rows are retained so restoring the conversation restores its history.
-    @discardableResult
-    func reconcileSessions(agent: String, liveExternalIDs: Set<String>) throws -> Int {
-        let stored = try rows("SELECT external_id, archived_at FROM sessions WHERE agent=?", [agent])
-        var missing: [String] = []
-        var restored: [String] = []
-        for row in stored {
-            guard let id = row[0] else { continue }
-            let archived = row[1] != nil
-            if liveExternalIDs.contains(id) {
-                if archived { restored.append(id) }
-            } else if !archived {
-                missing.append(id)
-            }
-        }
-        guard !missing.isEmpty || !restored.isEmpty else { return 0 }
+    func setArchive(_ id: SessionID, archived: Bool) throws {
         try run("BEGIN IMMEDIATE")
         do {
-            let now = String(Int64((Date().timeIntervalSince1970 * 1000).rounded()))
-            for id in missing {
-                try run("UPDATE sessions SET archived_at=? WHERE agent=? AND external_id=? AND archived_at IS NULL", [now, agent, id])
-            }
-            for id in restored {
-                try run("UPDATE sessions SET archived_at=NULL WHERE agent=? AND external_id=?", [agent, id])
+            guard try summary(id) != nil else { throw CaptureError.invalid("Unknown session") }
+            let args = [id.agent,id.externalID]
+            try run("INSERT INTO archive_choices VALUES(?,?,?,0) ON CONFLICT(agent,external_id) DO UPDATE SET manual=excluded.manual", args + [archived ? "1" : "0"])
+            try run("UPDATE sessions SET archived_at=? WHERE agent=? AND external_id=?", [archived ? String(Int64(Date().timeIntervalSince1970 * 1000)) : nil, id.agent, id.externalID])
+            try run("COMMIT")
+        } catch { try? run("ROLLBACK"); throw error }
+    }
+
+    func missingSources() throws -> Set<SessionID> {
+        try Set(rows("SELECT agent,external_id FROM archive_choices WHERE source=2").compactMap {
+            try? SessionID(agent: $0[0] ?? "", externalID: $0[1] ?? "")
+        })
+    }
+
+    /// Missing logs alone are not evidence that a user archived a conversation.
+    @discardableResult
+    func reconcileSessions(agent: String, liveExternalIDs: Set<String>, confirmed: Set<String>) throws -> Int {
+        try run("BEGIN IMMEDIATE")
+        do {
+            let stored = try rows("""
+                SELECT s.external_id,s.archived_at,c.manual,c.source FROM sessions s
+                LEFT JOIN archive_choices c USING(agent,external_id) WHERE s.agent=?
+                """, [agent])
+            var changed = 0
+            let now = String(Int64(Date().timeIntervalSince1970 * 1000))
+            for row in stored {
+                guard let id = row[0] else { continue }
+                let live = liveExternalIDs.contains(id)
+                let source = live ? "0" : (confirmed.contains(id) ? "1" : "2")
+                let wasArchived = row[1] != nil
+                var manual = row[2]
+                if live && manual == "0" { manual = nil }
+                if (row[3] ?? "0") != source || manual != row[2] {
+                    try run("INSERT OR REPLACE INTO archive_choices VALUES(?,?,?,?)", [agent,id,manual,source])
+                }
+                let archived = manual.map { $0 == "1" } ?? (source == "2" ? wasArchived : source == "1")
+                if archived != wasArchived {
+                    try run("UPDATE sessions SET archived_at=? WHERE agent=? AND external_id=?", [archived ? now : nil,agent,id])
+                    if archived { changed += 1 }
+                }
             }
             try run("COMMIT")
-        } catch {
-            try? run("ROLLBACK")
-            throw error
-        }
-        return missing.count
+            return changed
+        } catch { try? run("ROLLBACK"); throw error }
     }
     func projects() throws -> [String] { try workspaces().map(\.path) }
     func projectRecords() throws -> [ProjectRecord] {
@@ -642,11 +742,24 @@ final class SessionStore {
         }
     }
 
+    private func validateSchemaVersion(_ version: Int) throws {
+        guard version <= 16 else { throw CaptureError.invalid("Database schema version \(version) is newer than this application supports.") }
+        if version == 16 {
+            // Only the short-lived answers preview is compatible with v15.
+            let expected: Set<String> = ["agent","external_id","id","question","answer_agent","answer","failure","created_at","finished_at"]
+            guard try columns("answers") == expected,
+                  try columns("sessions").contains("stable_project_id"),
+                  try columns("semantic_preferences").contains("mode") else {
+                throw CaptureError.invalid("Unrecognized database schema version 16")
+            }
+        }
+    }
+
     private func migrate() throws {
         try run("BEGIN IMMEDIATE")
         do {
             let version = try userVersion()
-            guard version <= 15 else { throw CaptureError.invalid("Database schema version \(version) is newer than this application supports.") }
+            try validateSchemaVersion(version)
             if version < 2 {
                 if try columns("sessions").contains("payload") { try migratePayload() }
                 try createSchema()
@@ -747,6 +860,9 @@ final class SessionStore {
                 try run("INSERT OR IGNORE INTO semantic_preferences SELECT agent,external_id,'enabled' FROM semantic_watch WHERE enabled=1")
                 try run("PRAGMA user_version = 15")
             }
+            // createSchema() creates the additive answers table. No core schema
+            // change is required; the 0.1.5 helper rejects versions above 15.
+            if version == 16 { try run("PRAGMA user_version = 15") }
             try run("COMMIT")
         } catch { try? run("ROLLBACK"); throw error }
     }
@@ -764,6 +880,9 @@ final class SessionStore {
         try run("DROP TABLE sessions_legacy")
     }
     private func createSchema() throws {
+        try run("CREATE TABLE IF NOT EXISTS token_events(agent TEXT, session TEXT, event TEXT, stamp INTEGER, model TEXT, input INTEGER, output INTEGER, cached INTEGER, total INTEGER, explicit INTEGER, PRIMARY KEY(agent,session,event))")
+        try run("CREATE TABLE IF NOT EXISTS token_models(path TEXT PRIMARY KEY, model TEXT)")
+        try run("CREATE TABLE IF NOT EXISTS archive_choices(agent TEXT, external_id TEXT, manual INTEGER, source INTEGER, PRIMARY KEY(agent,external_id))")
         try createSessionTables()
         try run("CREATE INDEX IF NOT EXISTS sessions_project_activity ON sessions(project, activity DESC)")
         try run("CREATE INDEX IF NOT EXISTS messages_session_order ON messages(agent, external_id, ordinal)")
@@ -777,6 +896,12 @@ final class SessionStore {
     private func createSessionTables() throws {
         try run("CREATE TABLE IF NOT EXISTS sessions(agent TEXT NOT NULL, external_id TEXT NOT NULL, project TEXT, title TEXT NOT NULL, message_count INTEGER NOT NULL, activity INTEGER NOT NULL, source_path TEXT NOT NULL, ordinals INTEGER NOT NULL, archived_at INTEGER, PRIMARY KEY(agent, external_id))")
         try run("CREATE TABLE IF NOT EXISTS messages(agent TEXT NOT NULL, external_id TEXT NOT NULL, message_id TEXT NOT NULL, source_path TEXT NOT NULL, role TEXT NOT NULL, content TEXT NOT NULL, timestamp INTEGER, ordinal INTEGER NOT NULL, PRIMARY KEY(agent, external_id, message_id))")
+        // ContextWeave-authored direct answers. Separate from `messages` on
+        // purpose: capture re-sync deletes and re-inserts `messages` from the
+        // agent's source file, so answers kept there would be wiped. This table
+        // is the host-owned record that keeps a conversation complete.
+        try run("CREATE TABLE IF NOT EXISTS answers(agent TEXT NOT NULL, external_id TEXT NOT NULL, id TEXT NOT NULL, question TEXT NOT NULL, answer_agent TEXT NOT NULL, answer TEXT, failure TEXT, created_at INTEGER NOT NULL, finished_at INTEGER, PRIMARY KEY(agent, external_id, id))")
+        try run("CREATE INDEX IF NOT EXISTS answers_session ON answers(agent, external_id, created_at)")
     }
     private func createCaptureTable() throws {
         try run("CREATE TABLE IF NOT EXISTS capture_files(path TEXT PRIMARY KEY, inode TEXT NOT NULL, parser_version TEXT NOT NULL, observed_size INTEGER NOT NULL, observed_mtime_ms INTEGER NOT NULL, offset INTEGER NOT NULL, pending TEXT NOT NULL, line_index INTEGER NOT NULL, external_id TEXT, project TEXT, ordinals INTEGER NOT NULL, rejected INTEGER NOT NULL)")

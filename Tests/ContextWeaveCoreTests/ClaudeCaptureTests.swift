@@ -99,7 +99,9 @@ final class ClaudeCaptureTests: XCTestCase {
         let returned = try await service.context(project: project, targetAgent: "claude")
         XCTAssertTrue(returned.contains("CODEX_TO_CLAUDE_TEST"))
         try FileManager.default.removeItem(at: files[0])
-        let removed = await service.scan(only: ["claude"]); XCTAssertEqual(removed.archived, 1)
+        let removed = await service.scan(only: ["claude"]); XCTAssertEqual(removed.archived, 0)
+        let missing = try await service.missingSources()
+        XCTAssertFalse(missing.isEmpty)
     }
 
     func testClaudePartialLineSidechainsAndMixedIDs() throws {

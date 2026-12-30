@@ -65,8 +65,12 @@ extension AgentIntegration {
     ///
     /// - Enabling creates a symlink to the shared copy when possible. Antigravity receives
     ///   a real directory copy because older builds do not read linked skills.
+    ///   Anything the enable step replaces (for example a dangling symlink) is first
+    ///   preserved in `backupRoot`, so no user content is ever lost.
     /// - Disabling removes only the agent's entry. A real directory is moved to `backupRoot`;
-    ///   a symlink is unlinked without touching its target.
+    ///   a symlink is unlinked without touching its target (its content lives elsewhere).
+    ///
+    /// Every backup message is prefixed with `"Backup: "` followed by the backup path.
     public static func setSkill(
         _ source: URL?,
         named name: String,
@@ -74,18 +78,18 @@ extension AgentIntegration {
         skillsURL: URL,
         sharedLibrary: URL? = nil,
         backupRoot: URL,
+        retentionLimit: Int = SkillBackupStore.defaultRetentionLimit,
         enabled: Bool
     ) throws -> [String] {
         guard isValidSkillName(name) else {
             throw CaptureError.invalid("Invalid skill name: \(name)")
         }
+        let backupStore = SkillBackupStore(root: backupRoot, retentionLimit: retentionLimit)
         let target = skillsURL.appendingPathComponent(name, isDirectory: true)
         if enabled {
+            var messages: [String] = []
             if isSkillDirectory(target) { return ["Already configured: \(target.path)"] }
-            if isSymbolicLink(at: target) {
-                // A dangling or non-skill link is safe to replace.
-                try FileManager.default.removeItem(at: target)
-            } else if entryExists(at: target) {
+            if entryExists(at: target), !isSymbolicLink(at: target) {
                 throw CaptureError.invalid("An entry named \(name) already exists at \(target.path) but is not a valid skill; rename or remove it manually")
             }
 
@@ -95,7 +99,6 @@ extension AgentIntegration {
             }
             useSource = useSource.resolvingSymlinksInPath().standardizedFileURL
 
-            var messages: [String] = []
             if let sharedLibrary {
                 let sharedRoot = sharedLibrary.resolvingSymlinksInPath().standardizedFileURL
                 let librarySkill = sharedRoot.appendingPathComponent(name, isDirectory: true)
@@ -114,6 +117,11 @@ extension AgentIntegration {
             }
 
             try FileManager.default.createDirectory(at: skillsURL, withIntermediateDirectories: true)
+            if isSymbolicLink(at: target) {
+                // A dangling or non-skill link is safe to replace, but preserve it first.
+                let replaced = try backupStore.backupItem(at: target, skillName: name, agent: agent)
+                messages.append("Backup: \(replaced.url.path)")
+            }
             if agent == "antigravity" {
                 try copyDirectory(useSource, to: target)
                 messages.append("Copied: \(target.path)")
@@ -122,7 +130,7 @@ extension AgentIntegration {
                     try FileManager.default.createSymbolicLink(at: target, withDestinationURL: useSource)
                     messages.append("Linked: \(target.path)")
                 } catch {
-                    if entryExists(at: target) { try? FileManager.default.removeItem(at: target) }
+                    guard !entryExists(at: target) else { throw error }
                     try copyDirectory(useSource, to: target)
                     messages.append("Copied: \(target.path)")
                 }
@@ -153,18 +161,8 @@ extension AgentIntegration {
                 messages.append("Imported: \(librarySkill.path)")
             }
         }
-        let backup = backupRoot
-            .appendingPathComponent(agent, isDirectory: true)
-            .appendingPathComponent("\(name)-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: backup.deletingLastPathComponent(), withIntermediateDirectories: true)
-        do {
-            try FileManager.default.moveItem(at: target, to: backup)
-        } catch {
-            // Fall back to copy+remove across volumes or unusual filesystems.
-            try copyDirectory(target, to: backup)
-            try FileManager.default.removeItem(at: target)
-        }
-        messages.append("Backup: \(backup.path)")
+        let backup = try backupStore.backupItem(at: target, skillName: name, agent: agent)
+        messages.append("Backup: \(backup.url.path)")
         return messages
     }
 }

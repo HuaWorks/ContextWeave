@@ -8,8 +8,14 @@ struct SkillsManagementPage: View {
     @State private var installedAgents: Set<String>?
     @State private var feedback: SkillsMatrixFeedback?
     @State private var hoveredKey: String?
+    @State private var backups: [SkillBackupEntry] = []
+    @State private var pendingDelete: SkillBackupEntry?
+    @State private var retentionLimit: Int =
+        UserDefaults.standard.object(forKey: Self.retentionKey) as? Int
+            ?? SkillBackupStore.defaultRetentionLimit
 
     private static let agentColumn: CGFloat = 104
+    private static let retentionKey = "skills.backup.retentionLimit"
 
     private var files: [(agent: String, url: URL)] {
         [
@@ -23,7 +29,7 @@ struct SkillsManagementPage: View {
 
     private var enabledAgents: [String] {
         let installed = installedAgents ?? []
-        return HandoffService.supportedAgents.filter {
+        return files.map { $0.agent }.filter {
             installed.contains($0) && store.settings.agentShown($0)
         }
     }
@@ -55,6 +61,7 @@ struct SkillsManagementPage: View {
                         .foregroundStyle(feedback.isError ? Color.red : Color.secondary)
                         .textSelection(.enabled)
                 }
+                backupSection
             }
             .padding(24)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -62,6 +69,28 @@ struct SkillsManagementPage: View {
         .background(Weave.canvas)
         .task { reload() }
         .onChange(of: store.settings) { _ in reload() }
+        .alert(
+            AppLanguage.text("skills.backup.deleteTitle"),
+            isPresented: Binding(
+                get: { pendingDelete != nil },
+                set: { presented in if !presented { pendingDelete = nil } }
+            ),
+            presenting: pendingDelete
+        ) { entry in
+            Button(role: .destructive) {
+                deleteBackup(entry)
+                pendingDelete = nil
+            } label: {
+                Text(AppLanguage.text("skills.backup.deleteConfirmAction"))
+            }
+            Button(role: .cancel) {
+                pendingDelete = nil
+            } label: {
+                Text(AppLanguage.text("skills.backup.cancel"))
+            }
+        } message: { entry in
+            Text(String(format: AppLanguage.text("skills.backup.deleteConfirm"), entry.skillName))
+        }
     }
 
     private var matrix: some View {
@@ -162,6 +191,168 @@ struct SkillsManagementPage: View {
         .accessibilityValue(Text(AppLanguage.text(isOn ? "skills.configured" : "skills.notConfigured")))
     }
 
+    // MARK: - Backup management
+
+    private var backupSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 12) {
+                Text(AppLanguage.text("skills.backup.title"))
+                    .font(.title3.bold())
+                Spacer()
+                Text(String(format: AppLanguage.text("skills.backup.retention"), retentionLimit))
+                    .font(.caption)
+                    .foregroundStyle(Weave.muted)
+                Stepper(
+                    AppLanguage.text("skills.backup.retentionLabel"),
+                    value: $retentionLimit,
+                    in: 1 ... 50
+                )
+                .labelsHidden()
+                .fixedSize()
+                .help(Text(AppLanguage.text("skills.backup.retentionHelp")))
+                .onChange(of: retentionLimit) { value in
+                    UserDefaults.standard.set(value, forKey: Self.retentionKey)
+                }
+            }
+            Text(AppLanguage.text("skills.backup.hint"))
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if backups.isEmpty {
+                notice(AppLanguage.text("skills.backup.empty"))
+            } else {
+                backupList
+            }
+        }
+    }
+
+    private var backupList: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                Text(AppLanguage.text("skills.backup.column.agent"))
+                    .frame(width: Self.agentColumn, alignment: .leading)
+                Text(AppLanguage.text("skills.backup.column.skill"))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Text(AppLanguage.text("skills.backup.column.created"))
+                    .frame(width: 150, alignment: .leading)
+                Text(AppLanguage.text("skills.backup.column.original"))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Text(AppLanguage.text("skills.backup.column.actions"))
+                    .frame(width: 150, alignment: .trailing)
+            }
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(Weave.muted)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .background(Weave.canvas.opacity(0.45))
+            Divider()
+            ForEach(backups) { entry in
+                backupRow(entry)
+                if entry.id != backups.last?.id { Divider() }
+            }
+        }
+        .background(Weave.card)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Weave.line))
+    }
+
+    private func backupRow(_ entry: SkillBackupEntry) -> some View {
+        HStack(spacing: 0) {
+            HStack(spacing: 6) {
+                AgentMark(agent: entry.agent, size: 18)
+                Text(HandoffModel.agentName(entry.agent))
+                    .font(.caption)
+                    .lineLimit(1)
+            }
+            .frame(width: Self.agentColumn, alignment: .leading)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(entry.skillName)
+                    .font(.body.weight(.medium))
+                    .lineLimit(1)
+                if entry.kind == .symlink, let destination = entry.symlinkDestination {
+                    Text(String(format: AppLanguage.text("skills.backup.kindLink"), destination))
+                        .font(.caption2)
+                        .foregroundStyle(Weave.muted)
+                        .lineLimit(1)
+                        .help(Text(destination))
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Text(entry.createdAt.formatted(date: .abbreviated, time: .shortened))
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(Weave.muted)
+                .frame(width: 150, alignment: .leading)
+            Text(entry.originalPath ?? "—")
+                .font(.caption2)
+                .foregroundStyle(Weave.muted)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .help(Text(entry.originalPath ?? ""))
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            HStack(spacing: 8) {
+                Button(AppLanguage.text("skills.backup.restore")) {
+                    restore(entry)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                Button(AppLanguage.text("skills.backup.delete"), role: .destructive) {
+                    pendingDelete = entry
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+            .frame(width: 150, alignment: .trailing)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+    }
+
+    private func backupStore() -> SkillBackupStore {
+        SkillBackupStore(root: AppPaths.skillBackupRoot, retentionLimit: retentionLimit)
+    }
+
+    private func restore(_ entry: SkillBackupEntry) {
+        guard let directory = files.first(where: { $0.agent == entry.agent })?.url,
+              let target = entry.restoreTarget(in: directory) else {
+            feedback = SkillsMatrixFeedback(
+                text: AppLanguage.text("skills.backup.unknownAgent"),
+                isError: true
+            )
+            return
+        }
+        do {
+            let displaced = try backupStore().restore(entry, to: target)
+            reload()
+            let key = displaced == nil ? "skills.backup.restored" : "skills.backup.restoredPreserved"
+            feedback = SkillsMatrixFeedback(
+                text: String(
+                    format: AppLanguage.text(key),
+                    entry.skillName,
+                    HandoffModel.agentName(entry.agent)
+                ),
+                isError: false
+            )
+        } catch {
+            reload()
+            feedback = SkillsMatrixFeedback(text: error.localizedDescription, isError: true)
+        }
+    }
+
+    private func deleteBackup(_ entry: SkillBackupEntry) {
+        do {
+            try backupStore().deleteBackup(entry)
+            reload()
+            feedback = SkillsMatrixFeedback(
+                text: String(format: AppLanguage.text("skills.backup.deleted"), entry.skillName),
+                isError: false
+            )
+        } catch {
+            reload()
+            feedback = SkillsMatrixFeedback(text: error.localizedDescription, isError: true)
+        }
+    }
+
     private func notice(_ text: String) -> some View {
         Text(text)
             .font(.callout)
@@ -194,6 +385,7 @@ struct SkillsManagementPage: View {
         }
         installed = loaded
         catalog = merged
+        backups = backupStore().listBackups()
     }
 
     private func toggle(agent: String, name: String) {
@@ -208,6 +400,7 @@ struct SkillsManagementPage: View {
                 skillsURL: url,
                 sharedLibrary: AppPaths.sharedSkillDirectory,
                 backupRoot: AppPaths.skillBackupRoot,
+                retentionLimit: retentionLimit,
                 enabled: !isOn
             )
             reload()

@@ -2,6 +2,7 @@ import SwiftUI
 import ContextWeaveCore
 
 enum SideTool: String, CaseIterable, Identifiable {
+    case models
     case agents
     case skills
     case mcp
@@ -10,6 +11,7 @@ enum SideTool: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
+        case .models: AppLanguage.text("rail.models")
         case .agents: AppLanguage.text("rail.agents")
         case .mcp: AppLanguage.text("rail.mcp")
         case .skills: AppLanguage.text("rail.skills")
@@ -18,6 +20,7 @@ enum SideTool: String, CaseIterable, Identifiable {
 
     var icon: String {
         switch self {
+        case .models: "cpu"
         case .agents: "square.stack.3d.up"
         case .mcp: "point.3.connected.trianglepath.dotted"
         case .skills: "wand.and.stars"
@@ -36,7 +39,16 @@ struct MCPManagementPage: View {
     private static let agentColumn: CGFloat = 104
 
     private var files: [(agent: String, url: URL)] {
-        [
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let env = ProcessInfo.processInfo.environment
+        let config = env["XDG_CONFIG_HOME"].map { URL(fileURLWithPath: $0) } ?? home.appendingPathComponent(".config")
+        let grok = env["GROK_HOME"].map { URL(fileURLWithPath: $0) } ?? home.appendingPathComponent(".grok")
+        let mimo = env["MIMOCODE_HOME"].map { URL(fileURLWithPath: $0) } ?? config.appendingPathComponent("mimocode")
+        return [
+            ("opencode", config.appendingPathComponent("opencode/opencode.json")),
+            ("mimo", mimo.appendingPathComponent("mimocode.json")),
+            ("zcode", home.appendingPathComponent(".zcode/cli/config.json")),
+            ("grokbuild", grok.appendingPathComponent("config.toml")),
             ("codex", AppPaths.codexHome.appendingPathComponent("config.toml")),
             ("dsh", AppPaths.dshHome.appendingPathComponent("cordis.patch.yml")),
             ("cursor", AppPaths.cursorHome.appendingPathComponent("mcp.json")),
@@ -47,7 +59,7 @@ struct MCPManagementPage: View {
 
     private var enabledAgents: [String] {
         let installed = installedAgents ?? []
-        return HandoffService.supportedAgents.filter {
+        return files.map { $0.agent }.filter {
             installed.contains($0) && store.settings.agentShown($0)
         }
     }
@@ -67,10 +79,10 @@ struct MCPManagementPage: View {
                 if installedAgents != nil {
                     if enabledAgents.isEmpty {
                         notice(AppLanguage.text("settings.mcp.noAgents"))
-                    } else if names.isEmpty {
-                        notice(AppLanguage.text("settings.mcp.empty"))
                     } else {
-                        matrix
+                        ScrollView(.horizontal) {
+                            matrix.frame(minWidth: CGFloat(enabledAgents.count) * Self.agentColumn + 260)
+                        }
                     }
                 }
                 if let feedback {
@@ -207,6 +219,7 @@ struct MCPManagementPage: View {
     }
 
     private static func isSupportedName(_ name: String, agent: String) -> Bool {
+        if ["opencode", "mimo", "zcode"].contains(agent) { return name == "contextweave" }
         guard agent == "dsh" else { return true }
         return name.range(of: #"^[A-Za-z0-9_-]{1,32}$"#, options: .regularExpression) != nil
     }
@@ -215,10 +228,16 @@ struct MCPManagementPage: View {
         installedAgents = AgentAppCatalog.installedIDs()
         var loaded: [String: [String: MCPServerDefinition]] = [:]
         var merged = catalog
+        // The ContextWeave MCP row is always available in the matrix; real
+        // registrations below replace this placeholder with their own summary.
+        merged["contextweave"] = MCPServerDefinition(
+            name: "contextweave",
+            config: MCPServerConfig(command: AppPaths.helperExecutable)
+        )
         for (agent, url) in files {
             let list = AgentIntegration.mcpDefinitions(agent: agent, configURL: url)
             var entries: [String: MCPServerDefinition] = [:]
-            for definition in list where definition.name != "contextweave" {
+            for definition in list {
                 entries[definition.name] = definition
                 // Keep a known definition so a row stays visible after its last checkbox is
                 // cleared, and can be configured again without recreating the page.
@@ -241,6 +260,10 @@ struct MCPManagementPage: View {
     private func toggle(agent: String, name: String) {
         guard let url = configURL(for: agent) else { return }
         let isOn = definitions[agent]?[name] != nil
+        if name == "contextweave" {
+            toggleContextWeave(agent: agent, url: url, removing: isOn)
+            return
+        }
         let definition = sourceDefinition(for: name)
         do {
             _ = try AgentIntegration.setMCPServer(
@@ -254,6 +277,32 @@ struct MCPManagementPage: View {
             let format = AppLanguage.text(isOn ? "settings.mcp.removed" : "settings.mcp.added")
             feedback = MCPMatrixFeedback(
                 text: String(format: format, name, HandoffModel.agentName(agent)),
+                isError: false
+            )
+        } catch {
+            reload()
+            feedback = MCPMatrixFeedback(text: error.localizedDescription, isError: true)
+        }
+    }
+
+    /// The ContextWeave server is a managed registration (marker env on JSON
+    /// agents, managed blocks on Codex/DSH), so it goes through `configure`
+    /// rather than the generic per-server writer.
+    private func toggleContextWeave(agent: String, url: URL, removing: Bool) {
+        if !removing && !AppPaths.helperAvailable {
+            feedback = MCPMatrixFeedback(text: AppLanguage.text("settings.mcp.helperMissing"), isError: true)
+            return
+        }
+        do {
+            _ = try AgentIntegration.configure(
+                agent: agent,
+                executable: removing ? nil : AppPaths.helperExecutable,
+                home: url.deletingLastPathComponent()
+            )
+            reload()
+            let format = AppLanguage.text(removing ? "settings.mcp.removed" : "settings.mcp.added")
+            feedback = MCPMatrixFeedback(
+                text: String(format: format, "contextweave", HandoffModel.agentName(agent)),
                 isError: false
             )
         } catch {

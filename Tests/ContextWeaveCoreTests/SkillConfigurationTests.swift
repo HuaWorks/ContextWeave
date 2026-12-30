@@ -259,7 +259,7 @@ final class SkillConfigurationTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: source.path))
         XCTAssertTrue(AgentIntegration.hasSkill(named: "local-skill", in: claude))
         XCTAssertTrue(FileManager.default.fileExists(atPath: sharedCopy.appendingPathComponent("SKILL.md").path))
-        XCTAssertEqual(try backupDirectories(backups).count, 1)
+        XCTAssertEqual(backupDirectories(backups).count, 1)
         XCTAssertTrue(AgentIntegration.skillEntries(in: codex).isEmpty)
 
         // Removing the link keeps the shared copy for a later re-enable.
@@ -370,7 +370,7 @@ final class SkillConfigurationTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: source.path))
         let sharedCopy = shared.appendingPathComponent("orphan")
         XCTAssertTrue(FileManager.default.fileExists(atPath: sharedCopy.appendingPathComponent("SKILL.md").path))
-        XCTAssertEqual(try backupDirectories(backups).count, 1)
+        XCTAssertEqual(backupDirectories(backups).count, 1)
 
         let reenabled = try AgentIntegration.setSkill(
             nil,
@@ -432,7 +432,7 @@ final class SkillConfigurationTests: XCTestCase {
         XCTAssertTrue(removed.contains { $0.hasPrefix("Backup:") })
         XCTAssertFalse(FileManager.default.fileExists(atPath: target.path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: source.appendingPathComponent("SKILL.md").path))
-        let backupsFound = try backupDirectories(backups)
+        let backupsFound = backupDirectories(backups)
         XCTAssertEqual(backupsFound.count, 1)
         let backedUpMarkdown = try String(
             contentsOf: try XCTUnwrap(backupsFound.first).appendingPathComponent("SKILL.md"),
